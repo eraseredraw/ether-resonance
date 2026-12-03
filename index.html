@@ -11,7 +11,11 @@
     <meta property="og:title" content="Ether Resonance — Reactive 3D Particle Visualizer">
     <meta property="og:description" content="40K particles morphing between 10 trigonometric organisms — driven by your voice, music, drawings and 3D models. Three.js + WebGL, zero build step.">
     <meta property="og:url" content="https://eraseredraw.github.io/ether-resonance/">
+    <meta property="og:image" content="https://eraseredraw.github.io/ether-resonance/assets/og.png">
+    <meta property="og:image:width" content="960">
+    <meta property="og:image:height" content="540">
     <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:image" content="https://eraseredraw.github.io/ether-resonance/assets/og.png">
     <title>ETHER RESONANCE - 3D Particle Swarm</title>
     <link rel="icon" type="image/svg+xml" href="favicon.svg">
     <link rel="stylesheet" href="assets/fonts.css">
@@ -434,6 +438,45 @@
                 <span class="value" id="ascii-rate-value">2.0</span>
             </div>
             <div class="control-row">
+                <label>Signal FX</label>
+                <span class="value signal-preset-row">
+                    <button data-signal-preset="clean">Clean</button>
+                    <button data-signal-preset="crt">CRT</button>
+                    <button data-signal-preset="tape">Tape</button>
+                    <button data-signal-preset="signal">Signal</button>
+                </span>
+            </div>
+            <div class="control-row">
+                <label>Curvature</label>
+                <input type="range" id="signal-curvature" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-curvature-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Scanlines</label>
+                <input type="range" id="signal-scanlines" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-scanlines-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Grain</label>
+                <input type="range" id="signal-grain" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-grain-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Glitch</label>
+                <input type="range" id="signal-glitch" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-glitch-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Edge Glow</label>
+                <input type="range" id="signal-edge" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-edge-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Chroma Split</label>
+                <input type="range" id="signal-chroma" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-chroma-value">0.00</span>
+            </div>
+            <div class="control-row">
                 <label>Pointer FX</label>
                 <input type="checkbox" id="pointerfx-toggle">
             </div>
@@ -493,10 +536,121 @@
         <button id="btn-open-drawing" class="danger">🗑️ Clear</button>
     </div>
 
+    <!-- Image Lab: local-only image treatment and particle source editor -->
+    <section id="image-lab" class="image-lab" role="dialog" aria-modal="true"
+        aria-labelledby="image-lab-title" hidden>
+        <div class="image-lab-shell">
+            <header class="image-lab-header">
+                <div>
+                    <p class="image-lab-kicker">LOCAL IMAGE WORKSPACE</p>
+                    <h2 id="image-lab-title">IMAGE LAB</h2>
+                    <p id="image-lab-filename" class="image-lab-filename">No image loaded</p>
+                </div>
+                <button id="image-lab-close" class="image-lab-close" aria-label="Close Image Lab">✕</button>
+            </header>
+            <div class="image-lab-workspace">
+                <div class="image-lab-stage">
+                    <canvas id="image-lab-preview" width="800" height="500"
+                        aria-label="Processed image preview"></canvas>
+                    <span class="image-lab-local">IMAGE STAYS ON THIS DEVICE</span>
+                </div>
+                <div class="image-lab-controls">
+                    <div class="image-lab-presets" aria-label="Image presets">
+                        <button data-image-preset="clean">CLEAN</button>
+                        <button data-image-preset="crt">CRT</button>
+                        <button data-image-preset="edge">EDGE</button>
+                        <button data-image-preset="halftone">HALFTONE</button>
+                        <button data-image-preset="neon">NEON</button>
+                    </div>
+                    <label class="image-lab-field">FIT / CROP
+                        <select id="image-lab-fit">
+                            <option value="contain">Contain</option>
+                            <option value="cover">Cover / crop</option>
+                            <option value="stretch">Stretch</option>
+                        </select>
+                    </label>
+                    <label class="image-lab-field">PIXEL EFFECT
+                        <select id="image-lab-effect">
+                            <option value="original">Original</option>
+                            <option value="edges">Sobel edges</option>
+                            <option value="halftone">Halftone</option>
+                            <option value="posterize">Posterize</option>
+                            <option value="neon">Neon edges</option>
+                        </select>
+                    </label>
+                    <label class="image-lab-slider">BRIGHTNESS <output id="image-lab-brightness-value">0</output>
+                        <input id="image-lab-brightness" type="range" min="-100" max="100" value="0">
+                    </label>
+                    <label class="image-lab-slider">CONTRAST <output id="image-lab-contrast-value">0</output>
+                        <input id="image-lab-contrast" type="range" min="-100" max="100" value="0">
+                    </label>
+                    <label class="image-lab-slider">SATURATION <output id="image-lab-saturation-value">0</output>
+                        <input id="image-lab-saturation" type="range" min="-100" max="100" value="0">
+                    </label>
+                    <label class="image-lab-slider">CRT / SCANLINES <output id="image-lab-crt-value">0</output>
+                        <input id="image-lab-crt" type="range" min="0" max="100" value="0">
+                    </label>
+                    <label class="image-lab-slider">RGB SPLIT <output id="image-lab-rgb-value">0</output>
+                        <input id="image-lab-rgb" type="range" min="0" max="8" value="0">
+                    </label>
+                    <div class="image-lab-actions">
+                        <button id="image-lab-reset">Reset</button>
+                        <button id="image-lab-export">Export PNG</button>
+                        <button id="image-lab-apply" class="primary">Apply to particles</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
     <!-- Drop Overlay -->
     <div id="drop-overlay">
         <div class="drop-content">📁 DROP IMAGE / MODEL / AUDIO</div>
     </div>
+
+    <!-- Project Portal: original project transition screen (clean-room design) -->
+    <div id="portal" hidden>
+        <div class="portal-shell">
+            <header class="portal-header">
+                <p class="portal-kicker">ETHER RESONANCE · PROJECT PORTAL</p>
+                <h2 class="portal-title">OPEN FREQUENCIES</h2>
+                <p class="portal-sub">Pick a destination — every tool runs locally in your browser.</p>
+                <button id="portal-close" class="portal-close" aria-label="Close portal">✕</button>
+            </header>
+            <div class="portal-grid">
+                <a class="portal-card portal-card--feature" href="#" id="portal-resonance">
+                    <span class="portal-icon">🧬</span>
+                    <h3>Ether Resonance</h3>
+                    <p>40K reactive particles — shapes, colors, audio, camera.</p>
+                    <span class="portal-go">Enter the experience →</span>
+                </a>
+                <a class="portal-card" href="#" id="portal-image-lab">
+                    <span class="portal-icon">🖼️</span>
+                    <h3>Image Lab</h3>
+                    <p>Local filters: edges, halftone, CRT, RGB split. Stays on your device.</p>
+                    <span class="portal-go">Open workspace →</span>
+                </a>
+                <a class="portal-card" href="https://github.com/eraseredraw/k8s-sim" target="_blank" rel="noopener noreferrer">
+                    <span class="portal-icon">☸️</span>
+                    <h3>k8s-sim</h3>
+                    <p>kubectl-shaped Kubernetes simulator that runs on your phone.</p>
+                    <span class="portal-go">View on GitHub →</span>
+                </a>
+                <a class="portal-card" href="https://github.com/eraseredraw/web-console" target="_blank" rel="noopener noreferrer">
+                    <span class="portal-icon">🗄️</span>
+                    <h3>Web Console</h3>
+                    <p>Checkbox panel that toggles whitelisted systemd services.</p>
+                    <span class="portal-go">View on GitHub →</span>
+                </a>
+            </div>
+            <footer class="portal-footer">
+                <button id="portal-launch" class="portal-launch">Enter Resonance</button>
+            </footer>
+        </div>
+    </div>
+
+    <!-- Portal launcher (subtle, bottom-right) -->
+    <button id="portal-open" title="Project Portal" aria-label="Open project portal">✦</button>
 
     <!-- Guide Modal -->
     <div id="guide" class="hidden">

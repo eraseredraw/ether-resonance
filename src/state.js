@@ -104,6 +104,14 @@ export const S = {
     pointerMagnet: false,
     pointerFxEnabled: false,
 
+    // Signal FX pass (curvature/scanlines/grain/glitch/edge/chroma, 0..1)
+    signalCurvature: 0,
+    signalScanlines: 0,
+    signalGrain: 0,
+    signalGlitch: 0,
+    signalEdgeGlow: 0,
+    signalChroma: 0,
+
     // Pointer interaction
     pointerActive: false
 };
@@ -141,6 +149,12 @@ export const DEFAULT_CONFIG = {
     pointerFxEnabled: false,
     joystickEnabled: false,
     joystickSensitivity: 1.0,
+    signalCurvature: 0,
+    signalScanlines: 0,
+    signalGrain: 0,
+    signalGlitch: 0,
+    signalEdgeGlow: 0,
+    signalChroma: 0
 };
 
 export function collectConfig() {
@@ -173,7 +187,13 @@ export function collectConfig() {
         asciiRate: S.asciiRate,
         pointerFxEnabled: S.pointerFxEnabled,
         joystickEnabled: S.joystickEnabled,
-        joystickSensitivity: S.joystickSensitivity
+        joystickSensitivity: S.joystickSensitivity,
+        signalCurvature: S.signalCurvature,
+        signalScanlines: S.signalScanlines,
+        signalGrain: S.signalGrain,
+        signalGlitch: S.signalGlitch,
+        signalEdgeGlow: S.signalEdgeGlow,
+        signalChroma: S.signalChroma
     };
 }
 

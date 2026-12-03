@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+tests
+scripts
+package.json
+package-lock.json
+README.md
+*.bak

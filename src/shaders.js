@@ -112,6 +112,89 @@ export function createRGBShiftPass(amount = 0.003) {
     });
 }
 
+// Independent analog-signal pass. The treatment is authored for Resonance:
+// bent scan geometry, temporal line displacement, phosphor scan modulation,
+// restrained sensor grain, chroma separation and a luminance-edge halo.
+export const SIGNAL_FX_FRAGMENT = `
+uniform sampler2D tDiffuse;
+uniform vec2 uResolution;
+uniform float uTime;
+uniform float uCurvature;
+uniform float uScanlines;
+uniform float uGrain;
+uniform float uGlitch;
+uniform float uEdgeGlow;
+uniform float uChroma;
+varying vec2 vUv;
+
+float signalHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+}
+
+float luminanceAt(vec2 uv) {
+    vec3 c = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).rgb;
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+}
+
+void main() {
+    vec2 centered = vUv * 2.0 - 1.0;
+    float radius2 = dot(centered, centered);
+    vec2 uv = 0.5 + centered * (1.0 + uCurvature * radius2 * 0.075);
+
+    float row = floor(uv.y * uResolution.y);
+    float tick = floor(uTime * 24.0);
+    float tear = step(0.965, signalHash(vec2(row, tick)));
+    float tearShift = (signalHash(vec2(row + 41.0, tick)) - 0.5) * 0.08 * uGlitch * tear;
+    uv.x += tearShift;
+
+    float inside = step(0.0, uv.x) * step(uv.x, 1.0) * step(0.0, uv.y) * step(uv.y, 1.0);
+    vec2 direction = normalize(centered + vec2(0.0001));
+    vec2 channelOffset = direction * (0.002 + 0.012 * uChroma) * (0.25 + radius2);
+    float red = texture2D(tDiffuse, clamp(uv + channelOffset, 0.001, 0.999)).r;
+    float green = texture2D(tDiffuse, clamp(uv, 0.001, 0.999)).g;
+    float blue = texture2D(tDiffuse, clamp(uv - channelOffset, 0.001, 0.999)).b;
+    vec3 color = vec3(red, green, blue);
+
+    float scan = 0.5 + 0.5 * sin(uv.y * uResolution.y * 3.14159265);
+    color *= 1.0 - uScanlines * (0.08 + 0.20 * scan);
+
+    float grain = signalHash(floor(gl_FragCoord.xy) + vec2(tick * 17.0, tick * 7.0)) - 0.5;
+    color += grain * uGrain * 0.12;
+
+    vec2 px = 1.0 / max(uResolution, vec2(1.0));
+    float edge = abs(luminanceAt(uv + vec2(px.x, 0.0)) - luminanceAt(uv - vec2(px.x, 0.0)))
+        + abs(luminanceAt(uv + vec2(0.0, px.y)) - luminanceAt(uv - vec2(0.0, px.y)));
+    color += vec3(0.16, 0.72, 0.92) * edge * uEdgeGlow * 0.75;
+
+    float vignette = 1.0 - smoothstep(0.2, 1.55, radius2 * 1.15);
+    color *= mix(1.0, vignette, uCurvature * 0.65);
+    gl_FragColor = vec4(max(color, 0.0) * inside, 1.0);
+}
+`;
+
+export function createSignalFxPass() {
+    return new ShaderPass({
+        uniforms: {
+            tDiffuse: { value: null },
+            uResolution: { value: new THREE.Vector2(1, 1) },
+            uTime: { value: 0 },
+            uCurvature: { value: 0 },
+            uScanlines: { value: 0 },
+            uGrain: { value: 0 },
+            uGlitch: { value: 0 },
+            uEdgeGlow: { value: 0 },
+            uChroma: { value: 0 }
+        },
+        vertexShader: `
+        varying vec2 vUv;
+        void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+        fragmentShader: SIGNAL_FX_FRAGMENT
+    });
+}
+
 // ============================================
 // ASCII POST-PROCESSING pass
 // ============================================

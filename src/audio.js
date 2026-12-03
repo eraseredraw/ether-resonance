@@ -84,37 +84,42 @@ export class AudioEngine {
 
     async loadFile(file) {
         this.stop();
-        const ctx = this._getContext();
-        const url = URL.createObjectURL(file);
         const el = new Audio();
-        el.src = url;
-        el.loop = true;
-        el.crossOrigin = 'anonymous';
-        await new Promise((resolve, reject) => {
-            el.onloadedmetadata = resolve;
-            el.onerror = () => reject(new Error('bad audio file'));
-        });
+        const url = URL.createObjectURL(file);
         this.objectUrl = url;
         this.audioElement = el;
+        try {
+            const ctx = this._getContext();
+            el.src = url;
+            el.loop = true;
+            el.crossOrigin = 'anonymous';
+            await new Promise((resolve, reject) => {
+                el.onloadedmetadata = resolve;
+                el.onerror = () => reject(new Error('bad audio file'));
+            });
 
-        const mediaSrc = ctx.createMediaElementSource(el);
-        this.gainNode = ctx.createGain();
-        this.gainNode.gain.value = 0.8;
-        this.analyser = ctx.createAnalyser();
-        this.analyser.fftSize = 2048;
-        this.analyser.smoothingTimeConstant = 0.8;
-        this._freqData = new Uint8Array(this.analyser.frequencyBinCount);
-        this._timeDomain = new Uint8Array(this.analyser.fftSize);
-        mediaSrc.connect(this.gainNode);
-        this.gainNode.connect(this.analyser);
-        this.sourceNode = mediaSrc;
+            const mediaSrc = ctx.createMediaElementSource(el);
+            this.gainNode = ctx.createGain();
+            this.gainNode.gain.value = 0.8;
+            this.analyser = ctx.createAnalyser();
+            this.analyser.fftSize = 2048;
+            this.analyser.smoothingTimeConstant = 0.8;
+            this._freqData = new Uint8Array(this.analyser.frequencyBinCount);
+            this._timeDomain = new Uint8Array(this.analyser.fftSize);
+            mediaSrc.connect(this.gainNode);
+            this.gainNode.connect(this.analyser);
+            this.sourceNode = mediaSrc;
 
-        this.mode = 'file';
-        this.fileName = file.name;
-        this.active = true;
-        this._history = [];
-        await el.play().catch(() => {});
-        return this.frame;
+            this.mode = 'file';
+            this.fileName = file.name;
+            this.active = true;
+            this._history = [];
+            await el.play().catch(() => {});
+            return this.frame;
+        } catch (error) {
+            this.stop();
+            throw error;
+        }
     }
 
     _getContext() {
@@ -205,15 +210,15 @@ export class AudioEngine {
             this.objectUrl = null;
         }
         if (this.sourceNode) {
-            try { this.sourceNode.disconnect(); } catch (e) { /* noop */ }
+            try { this.sourceNode.disconnect(); } catch { /* noop */ }
             this.sourceNode = null;
         }
         if (this.gainNode) {
-            try { this.gainNode.disconnect(); } catch (e) { /* noop */ }
+            try { this.gainNode.disconnect(); } catch { /* noop */ }
             this.gainNode = null;
         }
         if (this.analyser) {
-            try { this.analyser.disconnect(); } catch (e) { /* noop */ }
+            try { this.analyser.disconnect(); } catch { /* noop */ }
             this.analyser = null;
         }
         // Close the context, not just the nodes: an open AudioContext keeps an
@@ -222,7 +227,7 @@ export class AudioEngine {
         // this.ctx is null, so nulling it here is what makes the next start
         // correct instead of resuming a closed context.
         if (this.ctx) {
-            try { this.ctx.close(); } catch (e) { /* noop */ }
+            try { this.ctx.close(); } catch { /* noop */ }
             this.ctx = null;
         }
         this.mode = null;

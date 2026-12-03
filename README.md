@@ -3,21 +3,20 @@
 **Interactive 3D particle visualization of trigonometric organisms — Three.js + WebGL.**
 
 [![CI](https://github.com/eraseredraw/ether-resonance/actions/workflows/ci.yml/badge.svg)](https://github.com/eraseredraw/ether-resonance/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-69%20passed-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-120%20passed-brightgreen.svg)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Three.js](https://img.shields.io/badge/three.js-r160-blueviolet.svg)](https://threejs.org)
 
 > 40 000 particles morphing between 10 trigonometric organisms, driven by your voice, music, drawings and uploaded 3D models — in real time.
 
-<!-- TODO: add screenshots/demo.gif — record via 🎬 Record Video and drop frames here
-     (og:image was removed rather than left pointing at a missing og.png) -->
+![Ether Resonance preview](assets/og.png)
 
 ## What CI actually checks
 
 | Step | Why it is there |
 | --- | --- |
-| `node --check src/*.js` | syntax of every module, not just `main.js` |
-| `npm ci` + `npm test` | 69 unit tests on the pure logic (shapes, colors, audio bands/beat, exporters) |
+| `npm run check` | syntax of every source module, not just `main.js` |
+| `npm ci` + `npm test` | 120 tests: pure logic, config validation, and bounded model import |
 | HTML tag balance | the page is 470 lines of hand-written markup, one unclosed `div` breaks the HUD |
 | `docker build` | the nginx image still builds |
 
@@ -55,6 +54,7 @@ asserted without a GPU. See *Roadmap* for the golden-frame idea.
 - **Drawing pad** — paint a mask on screen, particles morph into your strokes; brush size, eraser, undo/redo, mirror symmetry, breathing "pulsar" mode, live apply
 - Upload image / blueprint to displace the particle field
 - Upload 3D model (GLB/GLTF/OBJ/PLY) — the field takes its silhouette
+  (single-file GLTF only; external sidecar URLs are rejected, model files capped at 50 MB)
 - Drag & drop files anywhere on the page
 
 ### Export
@@ -92,8 +92,8 @@ No build step — vanilla ES modules. Three.js r160 is loaded via importmap from
 
 ```bash
 npm install          # three + vitest
-npm run check        # node --check on every module
-npm test             # 60 unit tests (vitest)
+npm run check        # node --check on every source module
+npm test             # 120 tests (vitest)
 docker compose up --build
 ```
 
@@ -109,10 +109,12 @@ docker compose up --build
 │   ├── shaders.js        # Custom GLSL particle shader (glow, twinkle)
 │   ├── drawing.js        # Ink canvas → displacement mask (undo/redo/symmetry)
 │   ├── exporters.js      # Code / image / PLY / OBJ / GLB / WebM export
+│   ├── model-import.js   # Bounded OBJ / PLY / GLB / embedded GLTF import
+│   ├── config-validation.js # Shared preset/URL value validation
 │   └── styles.css        # Styles
-├── tests/                # Vitest unit tests (60 cases)
+├── tests/                # Vitest unit tests (120 cases)
 ├── Dockerfile            # nginx:alpine image
-├── nginx.conf            # gzip, caching, /health endpoint
+├── nginx.conf            # gzip, caching, /health and basic security headers
 ├── docker-compose.yml
 └── .github/workflows/
     ├── ci.yml            # Syntax checks + unit tests + Docker build
@@ -127,7 +129,7 @@ docker compose up --build
 - **Displacement:** any source (image / model / drawing) is baked into a grayscale mask → per-particle offsets, regenerated on change (pulsar = per-frame breathing factor)
 - **Post-processing:** EffectComposer + UnrealBloomPass (beat-reactive strength)
 - **Serving:** nginx (gzip, cache headers, health check) in Docker
-- **CI/CD:** GitHub Actions — JS syntax validation, HTML structure check, 60 unit tests, Docker build, Pages deploy
+- **CI/CD:** GitHub Actions — JS syntax validation, HTML structure check, 120 unit tests, Docker build, Pages deploy
 
 ## Testing
 

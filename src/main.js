@@ -58,6 +58,7 @@ function init() {
         try {
             const m = location.hash.match(/#preset=([A-Za-z0-9+/=]+)/);
             if (m) {
+                if (m[1].length > 16384) throw new Error('Preset link is too large');
                 const cfg = JSON.parse(decodeURIComponent(atob(m[1])));
                 ui.applyConfig(cfg);
                 console.log('Preset restored from URL');

@@ -13,12 +13,15 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import {
+    parseModelFile,
+    sampleModelPositions,
+    validateModelFile
+} from './model-import.js';
 import {
     createJoystick,
     update as updateJoystick,
     setJoystickVisible,
-    disposeJoystick,
 } from './joystick.js';
 
 import {
@@ -35,7 +38,8 @@ import {
 } from './colors.js';
 import {
     createParticleMaterial, updateParticleMaterial,
-    createRGBShiftPass, createStarfield, createAsciiPass, buildAsciiAtlas, buildPhraseAtlas, ASCII_SETS, mergeWordSets
+    createRGBShiftPass, createSignalFxPass, createStarfield, createAsciiPass,
+    buildAsciiAtlas, buildPhraseAtlas, ASCII_SETS, mergeWordSets
 } from './shaders.js';
 import {
     S,
@@ -49,6 +53,7 @@ import {
 let scene, camera, renderer, controls;
 let particleSystem, geometry, material;
 let composer, bloomPass;
+let signalFxPass = null;
 let positions, colors;
 
 // Particle field state
@@ -456,6 +461,13 @@ function setupPostProcessing() {
     rgbShiftPass.enabled = S.aberrationEnabled;
     composer.addPass(rgbShiftPass);
 
+    // Original analog-signal pass (curvature/scanlines/grain/glitch/edge/chroma),
+    // placed between RGB shift and ASCII so ASCII renders over the treated frame
+    signalFxPass = createSignalFxPass();
+    signalFxPass.uniforms.uResolution.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
+    composer.addPass(signalFxPass);
+    syncSignalFxFromState();
+
     // ASCII pass LAST — it renders glyphs over the fully processed frame
     asciiPass = createAsciiPass(buildAsciiAtlas(S.asciiSet));
     asciiSetIdx = ((S.asciiSet || 0) % ASCII_SETS.length + ASCII_SETS.length) % ASCII_SETS.length;
@@ -664,6 +676,7 @@ function applyAspect() {
     renderer.setSize(w, h);
     composer.setSize(w, h);
     if (asciiPass) renderer.getDrawingBufferSize(asciiPass.uniforms.uResolution.value);
+    if (signalFxPass) signalFxPass.uniforms.uResolution.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.domElement.style.marginLeft = Math.max(0, Math.floor((cw - w) / 2)) + 'px';
@@ -781,6 +794,52 @@ function setJoystickSensitivity(n) {
     S.joystickSensitivity = Math.min(3, Math.max(0.2, n || 1));
 }
 
+// ============================================
+// SIGNAL FX (own original analog-pass treatment)
+// ============================================
+const SIGNAL_RANGE = {
+    curvature: [0, 1], scanlines: [0, 1], grain: [0, 1],
+    glitch: [0, 1], edgeGlow: [0, 1], chroma: [0, 1]
+};
+
+function syncSignalFxFromState() {
+    if (!signalFxPass) return;
+    const values = {
+        uCurvature: S.signalCurvature,
+        uScanlines: S.signalScanlines,
+        uGrain: S.signalGrain,
+        uGlitch: S.signalGlitch,
+        uEdgeGlow: S.signalEdgeGlow,
+        uChroma: S.signalChroma
+    };
+    for (const [key, value] of Object.entries(values)) signalFxPass.uniforms[key].value = value;
+    signalFxPass.enabled = Object.values(values).some(value => value > 0.001);
+}
+
+function setSignalFx(name, value) {
+    const range = SIGNAL_RANGE[name];
+    if (!range) return;
+    const [min, max] = range;
+    S['signal' + name[0].toUpperCase() + name.slice(1)] = Math.min(max, Math.max(min, Number(value) || 0));
+    syncSignalFxFromState();
+}
+
+// One-shot treatments: nothing, CRT phosphor, worn tape, interference
+const SIGNAL_PRESETS = {
+    clean: [0, 0, 0, 0, 0, 0],
+    crt: [0.68, 0.72, 0.1, 0.08, 0.05, 0.32],
+    tape: [0.3, 0.48, 0.42, 0.62, 0.02, 0.55],
+    signal: [0.15, 0.26, 0.18, 0.24, 0.75, 0.12]
+};
+
+function setSignalPreset(name) {
+    const values = SIGNAL_PRESETS[name];
+    if (!values) return;
+    [S.signalCurvature, S.signalScanlines, S.signalGrain,
+        S.signalGlitch, S.signalEdgeGlow, S.signalChroma] = values;
+    syncSignalFxFromState();
+}
+
 function getRenderContext() {
     return { renderer, composer, camera };
 }
@@ -804,20 +863,42 @@ function currentPositions(count) {
 // UPLOAD: 3D MODEL SOURCE
 // ============================================
 function loadModelOffsetSource(file, onApplied, onFailed) {
-    const url = URL.createObjectURL(file);
-    const loader = new GLTFLoader();
-    loader.load(url, gltf => {
-        URL.revokeObjectURL(url);
-        let src = null;
-        gltf.scene.traverse(m => {
-            if (m.isMesh && !src && m.geometry && m.geometry.attributes.position) {
-                src = new Float32Array(m.geometry.attributes.position.array);
-            }
+    const validationError = validateModelFile(file);
+    if (validationError) {
+        onFailed(validationError);
+        return;
+    }
+
+    const fail = error => onFailed(error?.message || 'MODEL LOAD FAILED');
+    const applyRoot = root => {
+        root.updateMatrixWorld(true);
+        const meshes = [];
+        root.traverse(object => {
+            if (object.isMesh && object.geometry?.attributes?.position) meshes.push(object);
         });
-        if (!src) {
-            onFailed('NO GEOMETRY IN MODEL');
+
+        let src;
+        try {
+            src = sampleModelPositions(meshes);
+        } catch (error) {
+            fail(error);
             return;
+        } finally {
+            const disposedMaterials = new Set();
+            root.traverse(object => {
+                object.geometry?.dispose?.();
+                const materials = Array.isArray(object.material) ? object.material : [object.material];
+                for (const material of materials) {
+                    if (!material || disposedMaterials.has(material)) continue;
+                    disposedMaterials.add(material);
+                    for (const value of Object.values(material)) {
+                        if (value?.isTexture) value.dispose();
+                    }
+                    material.dispose?.();
+                }
+            });
         }
+
         const n = src.length / 3;
         let minx = Infinity, miny = Infinity, minz = Infinity;
         let maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
@@ -841,10 +922,9 @@ function loadModelOffsetSource(file, onApplied, onFailed) {
         S.colorsDirty = true;
         updateParticles();
         onApplied();
-    }, undefined, err => {
-        URL.revokeObjectURL(url);
-        onFailed('MODEL LOAD FAILED');
-    });
+    };
+
+    parseModelFile(file).then(applyRoot).catch(fail);
 }
 
 // ============================================
@@ -857,6 +937,7 @@ function applyConfigRender(countChanged) {
     if (asciiPass) asciiPass.enabled = S.asciiEnabled;
     if (starfield) starfield.visible = S.starfieldEnabled;
     syncAsciiFromState();
+    syncSignalFxFromState();
     if (!S.pointerFxEnabled) setMouseState(-9999, -9999, 0);
     if (controls) {
         controls.autoRotate = S.autoRotate;
@@ -887,6 +968,7 @@ function animate() {
     dtLast = dt;
     lastFrameTime = now;
     if (asciiPass) asciiPass.uniforms.uTime.value = now / 1000;
+    if (signalFxPass) signalFxPass.uniforms.uTime.value = now / 1000;
 
     // FPS + adaptive bloom
     frameCount++;
@@ -1038,6 +1120,8 @@ export {
     setRotateSpeed,
     setJoystickEnabled,
     setJoystickSensitivity,
+    setSignalFx,
+    setSignalPreset,
     loadModelOffsetSource,
     applyConfigRender
 };

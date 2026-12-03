@@ -9,6 +9,8 @@
 // (toggleDrawingPad / selectTool read render.getDrawingPad()).
 // ============================================
 import { S, MAX_PARTICLES, DEFAULT_CONFIG, CLOUD_SHAPES, collectConfig } from './state.js';
+import { sanitizeConfig } from './config-validation.js';
+import { getFittedImageRect, IMAGE_LAB_PRESETS, processImagePixels } from './image-lab.js';
 import { SHAPES, setMouseState, setMouseMode, getOffsetSource, setOffsetSource, regenerateOffsets, buildPhotoSource, writeShapePosition } from './shapes.js';
 import { writeParticleColor } from './colors.js';
 import { AudioEngine } from './audio.js';
@@ -155,6 +157,17 @@ function updateUIFromState() {
     document.getElementById('joystick-toggle').checked = S.joystickEnabled;
     document.getElementById('joystick-sens').value = S.joystickSensitivity;
     document.getElementById('joystick-sens-value').textContent = S.joystickSensitivity.toFixed(1);
+    for (const [key, label] of Object.entries({
+        curvature: 'signal-curvature', scanlines: 'signal-scanlines',
+        grain: 'signal-grain', glitch: 'signal-glitch',
+        edgeGlow: 'signal-edge', chroma: 'signal-chroma'
+    })) {
+        const input = document.getElementById(label);
+        const value = document.getElementById(label + '-value');
+        const stateKey = 'signal' + key[0].toUpperCase() + key.slice(1);
+        if (input) input.value = S[stateKey];
+        if (value) value.textContent = Number(S[stateKey]).toFixed(2);
+    }
     syncJoystickRows();
     updateHudFormName();
 }
@@ -279,7 +292,7 @@ async function startMic() {
         render.setAudioEngine(audioEngine);
         setAudioStatus('MIC: ONLINE', 'on');
         showNotification('MIC ENABLED');
-    } catch (err) {
+    } catch {
         render.setAudioEngine(null);
         setAudioStatus('MIC ERROR');
         showNotification('MIC ACCESS DENIED');
@@ -293,7 +306,7 @@ async function startSystemAudio() {
         render.setAudioEngine(audioEngine);
         setAudioStatus('SYSTEM AUDIO: ONLINE', 'on');
         showNotification('SYSTEM AUDIO CAPTURED');
-    } catch (err) {
+    } catch {
         render.setAudioEngine(null);
         setAudioStatus('SYSTEM CAPTURE CANCELLED');
         showNotification('SYSTEM CAPTURE FAILED');
@@ -315,7 +328,7 @@ async function loadAudioTrack() {
             document.getElementById('playback-row')?.classList.add('visible');
             render.updatePlaybackUI();
             showNotification('AUDIO TRACK LOADED');
-        } catch (err) {
+        } catch {
             render.setAudioEngine(null);
             setAudioStatus('TRACK ERROR');
             showNotification('AUDIO LOAD FAILED');
@@ -455,6 +468,7 @@ async function toggleCameraMode() {
 // CONFIG (presets, URL, cloud)
 // ============================================
 function writeConfigToState(cfg) {
+    cfg = sanitizeConfig(cfg);
     let countChanged = false;
     if (typeof cfg.particleCount === 'number' && cfg.particleCount !== S.particleCount) {
         S.particleCount = Math.min(MAX_PARTICLES, Math.max(1000, cfg.particleCount));
@@ -491,6 +505,10 @@ function writeConfigToState(cfg) {
     if (typeof cfg.pointerFxEnabled === 'boolean') S.pointerFxEnabled = cfg.pointerFxEnabled;
     if (typeof cfg.joystickEnabled === 'boolean') S.joystickEnabled = cfg.joystickEnabled;
     if (typeof cfg.joystickSensitivity === 'number') S.joystickSensitivity = cfg.joystickSensitivity;
+    for (const key of ['curvature', 'scanlines', 'grain', 'glitch', 'edgeGlow', 'chroma']) {
+        const cfgKey = 'signal' + key[0].toUpperCase() + key.slice(1);
+        if (typeof cfg[cfgKey] === 'number') S[cfgKey] = cfg[cfgKey];
+    }
     return countChanged;
 }
 
@@ -531,7 +549,7 @@ function loadPreset(slot = 1) {
         const preset = JSON.parse(saved);
         applyConfig(preset);
         showNotification(`PRESET ${slot} LOADED`);
-    } catch (e) {
+    } catch {
         showNotification('PRESET CORRUPTED');
     }
 }
@@ -651,6 +669,152 @@ function loadImageFile(file) {
     });
 }
 
+const IMAGE_LAB_WIDTH = 960;
+const IMAGE_LAB_HEIGHT = 600;
+let imageLabImage = null;
+let imageLabRenderQueued = false;
+
+function imageLabOptions() {
+    const value = id => document.getElementById('image-lab-' + id);
+    return {
+        fit: value('fit').value,
+        effect: value('effect').value,
+        brightness: Number(value('brightness').value),
+        contrast: Number(value('contrast').value),
+        saturation: Number(value('saturation').value),
+        crt: Number(value('crt').value),
+        rgbShift: Number(value('rgb').value)
+    };
+}
+
+function renderImageLab() {
+    if (!imageLabImage) return;
+    const canvas = document.getElementById('image-lab-preview');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    canvas.width = IMAGE_LAB_WIDTH;
+    canvas.height = IMAGE_LAB_HEIGHT;
+    context.fillStyle = '#080a0e';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    const options = imageLabOptions();
+    const rect = getFittedImageRect(imageLabImage.naturalWidth, imageLabImage.naturalHeight,
+        canvas.width, canvas.height, options.fit);
+    context.drawImage(imageLabImage, rect.x, rect.y, rect.width, rect.height);
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    const processed = processImagePixels(pixels, options);
+    context.putImageData(new ImageData(processed.data, processed.width, processed.height), 0, 0);
+    for (const key of ['brightness', 'contrast', 'saturation', 'crt', 'rgb']) {
+        const input = document.getElementById('image-lab-' + key);
+        document.getElementById('image-lab-' + key + '-value').value = input.value;
+    }
+}
+
+function scheduleImageLabRender() {
+    if (imageLabRenderQueued) return;
+    imageLabRenderQueued = true;
+    requestAnimationFrame(() => {
+        imageLabRenderQueued = false;
+        try { renderImageLab(); } catch { showNotification('IMAGE FILTER FAILED'); }
+    });
+}
+
+function applyImageLabPreset(name) {
+    const preset = IMAGE_LAB_PRESETS[name];
+    if (!preset) return;
+    document.getElementById('image-lab-effect').value = preset.effect;
+    for (const key of ['brightness', 'contrast', 'saturation', 'crt', 'rgbShift']) {
+        const id = key === 'rgbShift' ? 'rgb' : key;
+        const input = document.getElementById('image-lab-' + id);
+        if (input) input.value = String(preset[key]);
+    }
+    scheduleImageLabRender();
+}
+
+function openImageLab(file) {
+    const extension = file?.name?.split('.').pop()?.toLowerCase();
+    if (!file || (!(file.type || '').startsWith('image/') && !['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'].includes(extension))) {
+        showNotification('CHOOSE AN IMAGE FILE');
+        return;
+    }
+    if (file.size > 25 * 1024 * 1024) {
+        showNotification('IMAGE TOO LARGE (25 MB MAX)');
+        return;
+    }
+    loadImageFile(file).then(image => {
+        const pixels = image.naturalWidth * image.naturalHeight;
+        if (!pixels || pixels > 32_000_000) {
+            showNotification('IMAGE TOO LARGE (32 MP MAX)');
+            return;
+        }
+        imageLabImage = image;
+        document.getElementById('image-lab-filename').textContent = file.name;
+        document.getElementById('image-lab').hidden = false;
+        applyImageLabPreset('clean');
+        document.getElementById('image-lab-close').focus();
+    }).catch(() => showNotification('IMAGE LOAD FAILED'));
+}
+
+function closeImageLab() {
+    const modal = document.getElementById('image-lab');
+    if (!modal || modal.hidden) return;
+    modal.hidden = true;
+    imageLabImage = null;
+    document.getElementById('btn-upload-image')?.focus();
+}
+
+// ============================================
+// PROJECT PORTAL (original transition screen)
+// ============================================
+function openPortal() {
+    const portal = document.getElementById('portal');
+    if (!portal) return;
+    portal.hidden = false;
+    document.body.classList.add('portal-open');
+    document.getElementById('portal-close')?.focus();
+}
+
+function closePortal() {
+    const portal = document.getElementById('portal');
+    if (!portal || portal.hidden) return;
+    portal.hidden = true;
+    document.body.classList.remove('portal-open');
+    document.getElementById('portal-open')?.focus();
+}
+
+function applyImageLabToParticles() {
+    const canvas = document.getElementById('image-lab-preview');
+    const width = 320;
+    const height = Math.max(1, Math.ceil(S.particleCount / width));
+    const sample = document.createElement('canvas');
+    sample.width = width;
+    sample.height = height;
+    const context = sample.getContext('2d', { willReadFrequently: true });
+    context.drawImage(canvas, 0, 0, width, height);
+    photoSource = buildPhotoSourceFromImage(canvas, S.particleCount);
+
+    if (!S.photoMode) {
+        prePhotoSource = getOffsetSource();
+        S.photoMode = true;
+        const button = document.getElementById('btn-photo');
+        if (button) {
+            button.textContent = '📸 PHOTO: ON';
+            button.classList.add('active');
+        }
+    }
+    setOffsetSource(photoSource);
+    regenerateOffsets(S.particleCount);
+    S.colorsDirty = true;
+    render.updateParticles();
+    closeImageLab();
+    showNotification('IMAGE APPLIED TO PARTICLES');
+}
+
+function exportImageLabPng() {
+    document.getElementById('image-lab-preview').toBlob(blob => {
+        if (blob) downloadBlob(blob, 'ether-resonance-image-lab.png');
+        else showNotification('PNG EXPORT FAILED');
+    }, 'image/png');
+}
+
 // ============================================
 // PHOTO SOURCE SAMPLING
 // ============================================
@@ -687,14 +851,18 @@ async function handleUpload(type, file) {
             document.getElementById('playback-row')?.classList.add('visible');
             render.updatePlaybackUI();
             showNotification('AUDIO TRACK LOADED');
-        } catch (err) {
+        } catch {
             render.setAudioEngine(null);
             setAudioStatus('TRACK ERROR');
             showNotification('AUDIO LOAD FAILED');
         }
         return;
     }
-    if (type === 'image' || type === 'blueprint') {
+    if (type === 'image') {
+        openImageLab(file);
+        return;
+    }
+    if (type === 'blueprint') {
         try {
             const img = await loadImageFile(file);
             const w = 320;
@@ -717,7 +885,7 @@ async function handleUpload(type, file) {
             S.colorsDirty = true;
             render.updateParticles();
             showNotification('IMAGE APPLIED: ' + file.name);
-        } catch (err) {
+        } catch {
             showNotification('IMAGE LOAD FAILED');
         }
     } else if (type === '3d') {
@@ -952,6 +1120,26 @@ function setupEventListeners() {
         document.getElementById('ascii-rate-value').textContent = e.target.value;
     });
 
+    // --- Signal FX sliders (curvature/scanlines/grain/glitch/edge/chroma) ---
+    for (const [key, label] of Object.entries({
+        curvature: 'signal-curvature', scanlines: 'signal-scanlines',
+        grain: 'signal-grain', glitch: 'signal-glitch',
+        edgeGlow: 'signal-edge', chroma: 'signal-chroma'
+    })) {
+        document.getElementById(label)?.addEventListener('input', e => {
+            const value = parseFloat(e.target.value);
+            render.setSignalFx(key, value);
+            document.getElementById(label + '-value').textContent = value.toFixed(2);
+        });
+    }
+    for (const button of document.querySelectorAll('[data-signal-preset]')) {
+        button?.addEventListener('click', () => {
+            render.setSignalPreset(button.dataset.signalPreset);
+            updateUIFromState();
+            showNotification('SIGNAL FX: ' + button.dataset.signalPreset.toUpperCase());
+        });
+    }
+
     // --- Pointer FX (magnet/repulse/wave), off by default ---
     document.getElementById('pointerfx-toggle')?.addEventListener('change', e => {
         S.pointerFxEnabled = e.target.checked;
@@ -1025,6 +1213,21 @@ function setupEventListeners() {
     document.getElementById('btn-photo')?.addEventListener('click', togglePhotoMode);
     document.getElementById('btn-camera')?.addEventListener('click', toggleCameraMode);
     document.getElementById('btn-camera-flip')?.addEventListener('click', flipCameraMode);
+    document.getElementById('image-lab-close')?.addEventListener('click', closeImageLab);
+    document.getElementById('image-lab')?.addEventListener('click', event => {
+        if (event.target.id === 'image-lab') closeImageLab();
+    });
+    document.getElementById('image-lab-effect')?.addEventListener('change', scheduleImageLabRender);
+    document.getElementById('image-lab-fit')?.addEventListener('change', scheduleImageLabRender);
+    ['brightness', 'contrast', 'saturation', 'crt', 'rgb'].forEach(key => {
+        document.getElementById('image-lab-' + key)?.addEventListener('input', scheduleImageLabRender);
+    });
+    document.querySelectorAll('[data-image-preset]').forEach(button => {
+        button.addEventListener('click', () => applyImageLabPreset(button.dataset.imagePreset));
+    });
+    document.getElementById('image-lab-reset')?.addEventListener('click', () => applyImageLabPreset('clean'));
+    document.getElementById('image-lab-export')?.addEventListener('click', exportImageLabPng);
+    document.getElementById('image-lab-apply')?.addEventListener('click', applyImageLabToParticles);
 
     // --- Drawing pad ---
     const drawingPadInstance = new DrawingPad(() => {
@@ -1059,8 +1262,33 @@ function setupEventListeners() {
     document.getElementById('hud-toggle')?.addEventListener('click', toggleHUD);
     document.getElementById('controls-toggle')?.addEventListener('click', toggleControls);
 
+    // --- Project portal ---
+    document.getElementById('portal-open')?.addEventListener('click', openPortal);
+    document.getElementById('portal-close')?.addEventListener('click', closePortal);
+    document.getElementById('portal-launch')?.addEventListener('click', closePortal);
+    document.getElementById('portal-resonance')?.addEventListener('click', event => {
+        event.preventDefault();
+        closePortal();
+    });
+    document.getElementById('portal-image-lab')?.addEventListener('click', event => {
+        event.preventDefault();
+        closePortal();
+        uploadFile('image');
+    });
+    document.getElementById('portal')?.addEventListener('click', event => {
+        if (event.target.id === 'portal') closePortal();
+    });
+
     // --- Keyboard ---
     document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !document.getElementById('portal').hidden) {
+            closePortal();
+            return;
+        }
+        if (e.key === 'Escape' && !document.getElementById('image-lab').hidden) {
+            closeImageLab();
+            return;
+        }
         if (e.key === 'Tab') {
             e.preventDefault();
             toggleHUD();

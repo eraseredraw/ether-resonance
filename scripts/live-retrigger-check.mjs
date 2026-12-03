@@ -289,7 +289,7 @@ try {
     };
   });
 
-  const closed = await setPanel(false);
+  await setPanel(false);
   const collapsed = await page.evaluate(() => {
     const p = document.getElementById('controls');
     const b = document.getElementById('btn-retrigger');

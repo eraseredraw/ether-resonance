@@ -126,7 +126,7 @@ async function render() {
     if (pageErrors.length) {
       throw new Error('page errors: ' + pageErrors.join(' | '));
     }
-    const canvas = await page.$('canvas');
+    const canvas = await page.$('#scene-canvas');
     if (!canvas) throw new Error('no canvas: WebGL init failed');
 
     // The canvas sits behind the HUD, and element.screenshot() captures the
@@ -144,7 +144,7 @@ async function render() {
     // Fail with a real message instead of a black-square diff if the context
     // was never created.
     const drew = await page.evaluate(() => {
-      const c = document.querySelector('canvas');
+      const c = document.getElementById('scene-canvas');
       const gl = c.getContext('webgl2') || c.getContext('webgl');
       return !!gl;
     });

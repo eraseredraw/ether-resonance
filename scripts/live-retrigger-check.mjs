@@ -80,7 +80,7 @@ function seed() {
 const shot = async (page, name) => {
   const buf = await page.screenshot({
     clip: await page.evaluate(() => {
-      const c = document.querySelector('canvas');
+      const c = document.getElementById('scene-canvas');
       const r = c.getBoundingClientRect();
       return { x: r.x, y: r.y, width: r.width, height: r.height };
     }),

@@ -222,6 +222,7 @@ function initScene() {
     renderer.toneMapping = THREE.ReinhardToneMapping;
     renderer.domElement.tabIndex = 1;
     renderer.domElement.style.outline = 'none';
+    renderer.domElement.id = 'scene-canvas';
     document.body.appendChild(renderer.domElement);
 
     controls = new OrbitControls(camera, renderer.domElement);

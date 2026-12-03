@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: write  # upload golden-frame artifacts (render baseline) for inspection
 
 jobs:
   golden:

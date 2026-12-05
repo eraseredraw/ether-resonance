@@ -3,11 +3,11 @@
 **Interactive 3D particle visualization of trigonometric organisms — Three.js + WebGL.**
 
 [![CI](https://github.com/eraseredraw/ether-resonance/actions/workflows/ci.yml/badge.svg)](https://github.com/eraseredraw/ether-resonance/actions/workflows/ci.yml)
-[![Tests](https://img.shields.io/badge/tests-120%20passed-brightgreen.svg)](tests)
+[![Tests](https://img.shields.io/badge/tests-vitest-brightgreen)](tests)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Three.js](https://img.shields.io/badge/three.js-r160-blueviolet.svg)](https://threejs.org)
 
-> 40 000 particles morphing between 10 trigonometric organisms, driven by your voice, music, drawings and uploaded 3D models — in real time.
+> 40 000 particles morphing between 13 trigonometric organisms, driven by your voice, music, drawings and uploaded 3D models — in real time.
 
 ![Ether Resonance preview](assets/og.png)
 
@@ -16,12 +16,14 @@
 | Step | Why it is there |
 | --- | --- |
 | `npm run check` | syntax of every source module, not just `main.js` |
-| `npm ci` + `npm test` | 120 tests: pure logic, config validation, and bounded model import |
-| HTML tag balance | the page is 470 lines of hand-written markup, one unclosed `div` breaks the HUD |
+| `npm ci` + `npm test` | unit tests: pure logic, config validation, and bounded model import |
+| HTML tag balance | the page is ~680 lines of hand-written markup, one unclosed `div` breaks the HUD |
 | `docker build` | the nginx image still builds |
 
-The maths-heavy parts are deliberately not tested: WebGL output cannot be
-asserted without a GPU. See *Roadmap* for the golden-frame idea.
+The maths inside the shaders is not unit-tested — its output is asserted
+differently: `scripts/golden.mjs` renders one seeded frame in software WebGL
+(SwiftShader) and diffs it against `tests/golden.png` with pixelmatch, so a
+shader change that alters the picture fails CI instead of looking fine by eye.
 
 ## Live Demo
 
@@ -93,7 +95,7 @@ No build step — vanilla ES modules. Three.js r160 is loaded via importmap from
 ```bash
 npm install          # three + vitest
 npm run check        # node --check on every source module
-npm test             # 120 tests (vitest)
+npm test             # unit tests (vitest)
 docker compose up --build
 ```
 
@@ -112,7 +114,7 @@ docker compose up --build
 │   ├── model-import.js   # Bounded OBJ / PLY / GLB / embedded GLTF import
 │   ├── config-validation.js # Shared preset/URL value validation
 │   └── styles.css        # Styles
-├── tests/                # Vitest unit tests (120 cases)
+├── tests/                # Vitest unit tests + golden.png render baseline
 ├── Dockerfile            # nginx:alpine image
 ├── nginx.conf            # gzip, caching, /health and basic security headers
 ├── docker-compose.yml
@@ -129,7 +131,7 @@ docker compose up --build
 - **Displacement:** any source (image / model / drawing) is baked into a grayscale mask → per-particle offsets, regenerated on change (pulsar = per-frame breathing factor)
 - **Post-processing:** EffectComposer + UnrealBloomPass (beat-reactive strength)
 - **Serving:** nginx (gzip, cache headers, health check) in Docker
-- **CI/CD:** GitHub Actions — JS syntax validation, HTML structure check, 120 unit tests, Docker build, Pages deploy
+- **CI/CD:** GitHub Actions — JS syntax validation, HTML structure check, unit tests, Docker build, golden-frame visual regression, Pages deploy
 
 ## Testing
 
@@ -137,7 +139,7 @@ Pure math lives in isolated modules, so it is fully unit-testable in Node:
 
 | Suite | Covers |
 |---|---|
-| `tests/shapes.test.js` | finiteness/bounds for all 10 shapes, scale modulation, offset displacement, pulsar factor |
+| `tests/shapes.test.js` | finiteness/bounds for all 13 shapes, scale modulation, offset displacement, pulsar factor |
 | `tests/colors.test.js` | RGB range for all modes, hue offset + audio hue drift, achromatic white |
 | `tests/exporters.test.js` | PLY/OBJ formats, GLB binary header + JSON chunk, generated code embeds valid sources |
 | `tests/audio.test.js` | FFT band energy, beat detection against rolling history |
@@ -168,13 +170,7 @@ MIT — see [LICENSE](LICENSE)
 
 ## Roadmap (not done, ranked)
 
-1. **Golden-frame visual regression.** Puppeteer + SwiftShader in CI, fixed seed,
-   compare one PNG against `tests/golden.png` with pixelmatch. Turns "it looks
-   fine" into a failing diff when a shader changes.
-2. **Split `main.js`.** 1686 lines, ~160 functions, mixing state, UI wiring and
-   the render loop. Extract `state.js` (pure reducers — testable, which is why
-   tests cover modules but not main), `ui.js`, `render.js`.
-3. **Self-host the fonts.** Space Grotesk / IBM Plex Mono come from the Google
+1. **Self-host the fonts.** Space Grotesk / IBM Plex Mono come from the Google
    CDN; same argument as the vendored Three.js.
-4. **Mobile particle budget.** Scale the default count by `devicePixelRatio` and
+2. **Mobile particle budget.** Scale the default count by `devicePixelRatio` and
    available memory instead of capping DPR at 2.

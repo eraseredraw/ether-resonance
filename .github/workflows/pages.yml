@@ -14,9 +14,12 @@ permissions:
   # the lookup returns zero artifacts instead of a permission error.
   actions: read
 
+# Деплой не отменяем на середине: прерванный actions/deploy-pages оставляет
+# environment в незавершённом состоянии, и повторный прогон может упасть с
+# «Deployment failed, try again later». Прогоны становятся в очередь.
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:

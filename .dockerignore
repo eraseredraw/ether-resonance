@@ -7,3 +7,9 @@ package.json
 package-lock.json
 README.md
 *.bak
+
+# Private ASCII word sets: git-ignored and loaded by render.js through a dynamic
+# import whose failure is caught. COPY src/ takes the build context as it is on
+# the developer's machine, so without this line a locally built image would ship
+# captions the public deployment never sees.
+src/ascii-words.js

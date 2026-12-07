@@ -85,8 +85,19 @@
     <div id="controls" class="hidden">
         <h3>⚙️ SIMULATION CONTROL</h3>
 
+        <!-- Tab bar: 12 sections grouped into 5 panes so the panel never
+             becomes a long scroll. Boot tab is SIM because the headless
+             placement check needs COLOR + Retrigger painted at start. -->
+        <div class="tab-bar" role="tablist" aria-label="Control groups">
+            <button class="tab-btn active" role="tab" aria-selected="true" data-tab-btn="sim">📊 Sim</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab-btn="fx">✨ FX</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab-btn="media">🎵 Media</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab-btn="out">📤 Out</button>
+            <button class="tab-btn" role="tab" aria-selected="false" data-tab-btn="sys">🎮 Sys</button>
+        </div>
+
         <!-- Секция 1: SIMULATION -->
-        <div class="section">
+        <div class="section" data-tab="sim">
             <h4>📊 SIMULATION</h4>
             <div class="control-row">
                 <label>Particle Count</label>
@@ -119,7 +130,7 @@
         </div>
 
         <!-- Секция 2: FORM -->
-        <div class="section">
+        <div class="section" data-tab="sim">
             <h4>🔷 FORM</h4>
             <div class="control-row">
                 <label>DEPTH</label>
@@ -147,7 +158,7 @@
         </div>
 
         <!-- Секция 2: 3D FORM -->
-        <div class="section">
+        <div class="section" data-tab="sim">
             <h4>🔷 3D FORM</h4>
             <div class="control-row">
                 <label>Shape</label>
@@ -205,7 +216,7 @@
         </div>
 
         <!-- Секция 3: COLOR -->
-        <div class="section">
+        <div class="section" data-tab="sim">
             <h4>🎨 COLOR</h4>
             <div class="control-row">
                 <label>Mode</label>
@@ -244,7 +255,7 @@
         </div>
 
         <!-- Секция 3.5: AUDIO REACTIVITY -->
-        <div class="section">
+        <div class="section" data-tab="media">
             <h4>🔊 AUDIO REACTIVITY</h4>
             <div class="audio-meter">
                 <div class="audio-meter-fill" id="audio-level"></div>
@@ -275,8 +286,28 @@
             <div class="audio-status" id="audio-status">OFF</div>
         </div>
 
+        <!-- Секция 3.6: MIDI — note engine feeding the same channels -->
+        <div class="section" data-tab="media">
+            <h4>🎹 MIDI</h4>
+            <div class="btn-row">
+                <button id="btn-midi-toggle">🎹 Enable MIDI</button>
+                <button id="btn-midi-clear">🧹 All Notes Off</button>
+            </div>
+            <div class="control-row">
+                <label>MIDI Drive</label>
+                <input type="range" id="midi-intensity" min="0" max="2" step="0.05" value="1">
+                <span class="value" id="midi-intensity-value">1.00</span>
+            </div>
+            <div class="control-row">
+                <label>Grow Forms</label>
+                <input type="checkbox" id="midi-grow">
+            </div>
+            <div class="audio-meter"><div class="audio-meter-fill" id="midi-level"></div></div>
+            <div class="audio-status" id="midi-status">OFF</div>
+        </div>
+
         <!-- Секция 4: EXPORT -->
-        <div class="section">
+        <div class="section" data-tab="out">
             <h4>📤 EXPORT</h4>
             <div class="control-row">
                 <label>Platform</label>
@@ -329,10 +360,16 @@
             <div class="btn-row">
                 <button id="btn-record-video" class="primary">🎬 Record Video</button>
             </div>
+            <div class="btn-row">
+                <button id="btn-snip-arm">⏺ Snip: Arm</button>
+                <button id="btn-snip-stop" class="danger">⏹ Snip: Stop</button>
+            </div>
+            <p class="social-hint" id="snip-hint">Arm marks the in point, Stop the out point.
+                The best frame is saved as a cover automatically.</p>
         </div>
 
         <!-- Секция 5: ASPECT RATIO -->
-        <div class="section">
+        <div class="section" data-tab="out">
             <h4>📐 ASPECT RATIO</h4>
             <div class="btn-row">
                 <button id="btn-aspect-1-1">1:1</button>
@@ -344,8 +381,27 @@
             </div>
         </div>
 
+        <!-- Секция 5b: SOCIAL — one-click framing + safe-area guides -->
+        <div class="section" data-tab="out">
+            <h4>📱 SOCIAL</h4>
+            <div class="btn-row social-row">
+                <button id="btn-social-reel" data-social="reel">Reel 9:16</button>
+                <button id="btn-social-story" data-social="story">Story 9:16</button>
+                <button id="btn-social-post" data-social="post">Feed 4:5</button>
+                <button id="btn-social-square" data-social="square">Square 1:1</button>
+                <button id="btn-social-landscape" data-social="landscape">Wide 16:9</button>
+                <button id="btn-social-banner" data-social="banner">Banner 3:1</button>
+            </div>
+            <div class="control-row">
+                <label>Safe Area</label>
+                <input type="checkbox" id="safe-area-toggle">
+            </div>
+            <p class="social-hint" id="social-hint">Guides mark where app chrome covers the
+                upload. Framing stays inside them.</p>
+        </div>
+
         <!-- Секция 6: PRESETS -->
-        <div class="section">
+        <div class="section" data-tab="out">
             <h4>💾 PRESETS</h4>
             <div class="btn-row">
                 <button onclick="savePreset(1, this)">💾 Save 1</button>
@@ -362,7 +418,7 @@
         </div>
 
         <!-- Секция 7: CONTROL -->
-        <div class="section">
+        <div class="section" data-tab="sys">
             <h4>🎮 CONTROL</h4>
             <div class="btn-row">
                 <button onclick="randomize()">🎲 Random</button>
@@ -387,6 +443,7 @@
             </div>
             <div class="btn-row">
                 <button id="btn-save-local">💾 + Save Local</button>
+                <button id="btn-load-local">📂 Load Local</button>
                 <button id="btn-publish">📤 Publish</button>
             </div>
             <div class="btn-row">
@@ -395,7 +452,7 @@
         </div>
 
         <!-- Секция 7b: SCENE -->
-        <div class="section">
+        <div class="section" data-tab="fx">
             <h4>🌌 SCENE</h4>
             <div class="btn-row">
                 <button id="btn-cam-front">🎥 Front</button>
@@ -444,6 +501,7 @@
                     <button data-signal-preset="crt">CRT</button>
                     <button data-signal-preset="tape">Tape</button>
                     <button data-signal-preset="signal">Signal</button>
+                    <button data-signal-preset="bent">Bent</button>
                 </span>
             </div>
             <div class="control-row">
@@ -477,6 +535,31 @@
                 <span class="value" id="signal-chroma-value">0.00</span>
             </div>
             <div class="control-row">
+                <label>Volt Fold</label>
+                <input type="range" id="signal-fold" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-fold-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Resonance</label>
+                <input type="range" id="signal-bands" min="0" max="1" step="0.01" value="0">
+                <span class="value" id="signal-bands-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Feedback</label>
+                <input type="range" id="signal-feedback" min="0" max="0.95" step="0.01" value="0">
+                <span class="value" id="signal-feedback-value">0.00</span>
+            </div>
+            <div class="control-row">
+                <label>Smear Zoom</label>
+                <input type="range" id="signal-smear" min="0.9" max="1.12" step="0.001" value="1">
+                <span class="value" id="signal-smear-value">1.000</span>
+            </div>
+            <div class="control-row">
+                <label>Drift</label>
+                <input type="range" id="signal-drift" min="-0.03" max="0.03" step="0.001" value="0">
+                <span class="value" id="signal-drift-value">0.000</span>
+            </div>
+            <div class="control-row">
                 <label>Pointer FX</label>
                 <input type="checkbox" id="pointerfx-toggle">
             </div>
@@ -487,7 +570,7 @@
         </div>
 
         <!-- Секция 8: UPLOAD -->
-        <div class="section">
+        <div class="section" data-tab="media">
             <h4>📁 UPLOAD</h4>
             <div class="btn-row">
                 <button id="btn-upload-image">🖼️ Upload Image</button>
@@ -507,8 +590,44 @@
             </div>
         </div>
 
+        <!-- Секция 8b: PAINT — progressive stroke rendering of the loaded image -->
+        <div class="section" data-tab="media">
+            <h4>🖋️ PAINT</h4>
+            <div class="btn-row paint-styles">
+                <button data-paint="pencil">Pencil</button>
+                <button data-paint="charcoal">Charcoal</button>
+                <button data-paint="graffiti">Graffiti</button>
+                <button data-paint="acrylic">Acrylic</button>
+                <button data-paint="watercolour">Water</button>
+                <button data-paint="linocut">Linocut</button>
+                <button data-paint="riso">Riso</button>
+            </div>
+            <div class="control-row">
+                <label>Strokes</label>
+                <input type="range" id="paint-count" min="200" max="6000" step="100" value="1400">
+                <span class="value" id="paint-count-value">1400</span>
+            </div>
+            <div class="control-row">
+                <label>Reveal (s)</label>
+                <input type="range" id="paint-seconds" min="1" max="20" step="0.5" value="6">
+                <span class="value" id="paint-seconds-value">6.0</span>
+            </div>
+            <div class="control-row">
+                <label>Audio Drive</label>
+                <input type="checkbox" id="paint-audio">
+            </div>
+            <canvas id="paint-preview" width="480" height="300"
+                aria-label="Stroke painting preview"></canvas>
+            <div class="btn-row">
+                <button id="btn-paint-play" class="primary">▶ Draw</button>
+                <button id="btn-paint-stop">⏹ Stop</button>
+                <button id="btn-paint-apply">→ Particles</button>
+            </div>
+            <p class="social-hint" id="paint-hint">Load an image first (UPLOAD → Image).</p>
+        </div>
+
         <!-- Секция 9: BUILD -->
-        <div class="section">
+        <div class="section" data-tab="media">
             <h4>🏗️ BUILD 3D</h4>
             <div class="btn-row">
                 <button id="btn-build-3d" class="primary">⚡ LIVE UPDATE</button>
@@ -606,6 +725,14 @@
     <!-- Drop Overlay -->
     <div id="drop-overlay">
         <div class="drop-content">📁 DROP IMAGE / MODEL / AUDIO</div>
+    </div>
+
+    <!-- Safe-area guides: drawn over the letterboxed canvas, never into it, so
+         exports stay clean. Mirrors the canvas rect, not the window. -->
+    <div id="safe-area" hidden aria-hidden="true">
+        <div class="safe-box"></div>
+        <span class="safe-tag safe-tag-top">CHROME</span>
+        <span class="safe-tag safe-tag-bottom">CHROME</span>
     </div>
 
     <!-- Project Portal: original project transition screen (clean-room design) -->

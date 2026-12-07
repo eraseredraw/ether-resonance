@@ -38,7 +38,7 @@ import {
 } from './colors.js';
 import {
     createParticleMaterial, updateParticleMaterial,
-    createRGBShiftPass, createSignalFxPass, createStarfield, createAsciiPass,
+    createRGBShiftPass, createSignalFxPass, createFeedbackPass, createStarfield, createAsciiPass,
     buildAsciiAtlas, buildPhraseAtlas, ASCII_SETS, mergeWordSets
 } from './shaders.js';
 import {
@@ -54,6 +54,7 @@ let scene, camera, renderer, controls;
 let particleSystem, geometry, material;
 let composer, bloomPass;
 let signalFxPass = null;
+let feedbackPass = null;
 let positions, colors;
 
 // Particle field state
@@ -105,6 +106,10 @@ let rafId = 0;
 // Per-frame hook (e.g. live camera capture), called by animate() before the
 // particle block once registered.
 let frameHook = null;
+
+// Hook called immediately after the frame is drawn. Registered by the snip
+// recorder so it can read the canvas while the drawing buffer is still valid.
+let postRenderHook = null;
 
 // ============================================
 // LIVE HANDLES
@@ -158,6 +163,10 @@ function setUiHooks(h) {
 
 function setFrameHook(fn) {
     frameHook = typeof fn === 'function' ? fn : null;
+}
+
+function setPostRenderHook(fn) {
+    postRenderHook = typeof fn === 'function' ? fn : null;
 }
 
 // Sync state into modules (audio modulation lives there too)
@@ -464,6 +473,10 @@ function setupPostProcessing() {
 
     // Original analog-signal pass (curvature/scanlines/grain/glitch/edge/chroma),
     // placed between RGB shift and ASCII so ASCII renders over the treated frame
+    feedbackPass = createFeedbackPass();
+    feedbackPass.enabled = false;
+    composer.addPass(feedbackPass);
+
     signalFxPass = createSignalFxPass();
     signalFxPass.uniforms.uResolution.value.copy(renderer.getDrawingBufferSize(new THREE.Vector2()));
     composer.addPass(signalFxPass);
@@ -605,29 +618,79 @@ function godDirect() {
 }
 
 // Called every frame from animate()
+// Both the audio analyser and the MIDI note engine want to move the same
+// modulation channels (scale swell, rotation, hue drift, bloom flash). If each
+// called setFormScaleMod() directly, the last writer would win and the other
+// source would be silently dropped every frame. So reading and applying are
+// split: each source writes into its own accumulator below, and
+// applyModulation() composes them once per frame.
+const AUDIO_MOD = { scale: 1, rotation: 1, hue: 0, bloomBeat: 0, bloomBass: 0, intensity: 0 };
+const MIDI_MOD = { scale: 1, rotation: 1, hue: 0, bloom: 0, intensity: 0 };
+let midiSource = null;
+
 function applyAudioFrame() {
+    AUDIO_MOD.scale = 1; AUDIO_MOD.rotation = 1; AUDIO_MOD.hue = 0;
+    AUDIO_MOD.bloomBeat = 0; AUDIO_MOD.bloomBass = 0; AUDIO_MOD.intensity = 0;
     if (!audioEngine || !audioEngine.active) return;
     const f = audioEngine.update(dtLast);
     if (!f) return;
 
     const k = S.audioIntensity;
     // bass → scale swell, mid → rotation, treble → hue drift
-    setFormScaleMod(1 + f.bass * k * 0.9);
-    setFormRotationSpeedMod(1 + f.mid * k * 1.2);
-    setHueOffsetMod(f.treble * k * 60);
-
-    // beat → bloom flash
-    const target = S.bloomIntensity * (1 + (f.beat ? 0.7 : 0) + f.bass * k * 0.4);
-    if (bloomPass) {
-        bloomPass.strength += (target - bloomPass.strength) * 0.2;
-    }
-    updateParticleMaterial(material, { intensity: 0.85 + f.level * k * 0.6, time: S.time });
+    AUDIO_MOD.scale = 1 + f.bass * k * 0.9;
+    AUDIO_MOD.rotation = 1 + f.mid * k * 1.2;
+    AUDIO_MOD.hue = f.treble * k * 60;
+    AUDIO_MOD.bloomBeat = f.beat ? 0.7 : 0;
+    AUDIO_MOD.bloomBass = f.bass * k * 0.4;
+    AUDIO_MOD.intensity = f.level * k * 0.6;
 
     // HUD meter
     uiHooks.setAudioMeter(Math.min(100, f.level * 140));
 
     // Track progress scrubber
     if (audioEngine.mode === 'file') updatePlaybackUI();
+}
+
+// The MIDI engine is registered as a getter, not a pusher. Note energy decays
+// with elapsed time, so pulling it once per frame is what lets a held chord
+// swell on attack and settle to its sustain floor; caching the value from the
+// note-on event would pin the field at full energy until the next key moved.
+function setMidiSource(fn) {
+    midiSource = typeof fn === 'function' ? fn : null;
+}
+
+function applyMidiMod() {
+    MIDI_MOD.scale = 1; MIDI_MOD.rotation = 1; MIDI_MOD.hue = 0;
+    MIDI_MOD.bloom = 0; MIDI_MOD.intensity = 0;
+    const mf = midiSource ? midiSource() : null;
+    const e = mf ? mf.energy : 0;
+    if (!(e > 0)) return;
+    const k = S.midiIntensity;
+    MIDI_MOD.scale = 1 + e * k * 0.6;
+    MIDI_MOD.rotation = 1 + e * k * 0.8;
+    // Pitch tilts the palette: low notes warm, high notes cool, so the register
+    // you play in is visible even when the loudness is the same.
+    MIDI_MOD.hue = (mf.pitch - 0.5) * 120;
+    MIDI_MOD.bloom = e * 0.5;
+    MIDI_MOD.intensity = e * k * 0.5;
+}
+
+// Composes the two sources into the modulation channels. Multiplicative on the
+// scale/rotation factors (both are "×1.0 = neutral"), additive on the offsets.
+function applyModulation() {
+    applyMidiMod();
+    setFormScaleMod(AUDIO_MOD.scale * MIDI_MOD.scale);
+    setFormRotationSpeedMod(AUDIO_MOD.rotation * MIDI_MOD.rotation);
+    setHueOffsetMod(AUDIO_MOD.hue + MIDI_MOD.hue);
+
+    const target = S.bloomIntensity * (1 + AUDIO_MOD.bloomBeat + AUDIO_MOD.bloomBass + MIDI_MOD.bloom);
+    if (bloomPass) {
+        bloomPass.strength += (target - bloomPass.strength) * 0.2;
+    }
+    updateParticleMaterial(material, {
+        intensity: 0.85 + AUDIO_MOD.intensity + MIDI_MOD.intensity,
+        time: S.time
+    });
 }
 
 // Reads the engine, hands the computed values to the DOM hook.
@@ -800,7 +863,9 @@ function setJoystickSensitivity(n) {
 // ============================================
 const SIGNAL_RANGE = {
     curvature: [0, 1], scanlines: [0, 1], grain: [0, 1],
-    glitch: [0, 1], edgeGlow: [0, 1], chroma: [0, 1]
+    glitch: [0, 1], edgeGlow: [0, 1], chroma: [0, 1],
+    fold: [0, 1], bands: [0, 1],
+    feedback: [0, 0.95], feedbackZoom: [0.9, 1.12], feedbackDrift: [-0.03, 0.03]
 };
 
 function syncSignalFxFromState() {
@@ -811,7 +876,9 @@ function syncSignalFxFromState() {
         uGrain: S.signalGrain,
         uGlitch: S.signalGlitch,
         uEdgeGlow: S.signalEdgeGlow,
-        uChroma: S.signalChroma
+        uChroma: S.signalChroma,
+        uFold: S.signalFold,
+        uBands: S.signalBands
     };
     for (const [key, value] of Object.entries(values)) signalFxPass.uniforms[key].value = value;
     signalFxPass.enabled = Object.values(values).some(value => value > 0.001);
@@ -822,23 +889,49 @@ function setSignalFx(name, value) {
     if (!range) return;
     const [min, max] = range;
     S['signal' + name[0].toUpperCase() + name.slice(1)] = Math.min(max, Math.max(min, Number(value) || 0));
-    syncSignalFxFromState();
+    if (name.startsWith('feedback')) {
+        syncFeedbackFromState();
+    } else {
+        syncSignalFxFromState();
+    }
 }
 
-// One-shot treatments: nothing, CRT phosphor, worn tape, interference
+// One-shot treatments. Order matches SIGNAL_VALUES below: curvature, scanlines,
+// grain, glitch, edgeGlow, chroma, fold, bands, feedback, feedbackZoom,
+// feedbackDrift.
 const SIGNAL_PRESETS = {
-    clean: [0, 0, 0, 0, 0, 0],
-    crt: [0.68, 0.72, 0.1, 0.08, 0.05, 0.32],
-    tape: [0.3, 0.48, 0.42, 0.62, 0.02, 0.55],
-    signal: [0.15, 0.26, 0.18, 0.24, 0.75, 0.12]
+    clean: [0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0],
+    crt: [0.68, 0.72, 0.1, 0.08, 0.05, 0.32, 0, 0.12, 0, 1, 0],
+    tape: [0.3, 0.48, 0.42, 0.62, 0.02, 0.55, 0.1, 0.35, 0.35, 1.004, 0.002],
+    signal: [0.15, 0.26, 0.18, 0.24, 0.75, 0.12, 0.55, 0.7, 0.2, 1.002, 0],
+    bent: [0.05, 0.34, 0.28, 0.45, 0.35, 0.4, 0.95, 0.85, 0.62, 1.01, 0.006]
 };
+
+const SIGNAL_KEYS = ['signalCurvature', 'signalScanlines', 'signalGrain', 'signalGlitch',
+    'signalEdgeGlow', 'signalChroma', 'signalFold', 'signalBands',
+    'signalFeedback', 'signalFeedbackZoom', 'signalFeedbackDrift'];
 
 function setSignalPreset(name) {
     const values = SIGNAL_PRESETS[name];
     if (!values) return;
-    [S.signalCurvature, S.signalScanlines, S.signalGrain,
-        S.signalGlitch, S.signalEdgeGlow, S.signalChroma] = values;
+    SIGNAL_KEYS.forEach((key, i) => { S[key] = values[i]; });
     syncSignalFxFromState();
+}
+
+// Feedback is a second pass with its own history buffers, so it syncs apart
+// from the signal uniforms: enabling it clears the stale accumulation left
+// from before the panel was touched.
+let feedbackWasEnabled = false;
+
+function syncFeedbackFromState() {
+    if (!feedbackPass) return;
+    feedbackPass.uniforms.uAmount.value = S.signalFeedback;
+    feedbackPass.uniforms.uZoom.value = S.signalFeedbackZoom;
+    feedbackPass.uniforms.uDrift.value = S.signalFeedbackDrift;
+    const on = S.signalFeedback > 0.005;
+    if (on && !feedbackWasEnabled) feedbackPass.resetHistory(renderer);
+    feedbackWasEnabled = on;
+    feedbackPass.enabled = on;
 }
 
 function getRenderContext() {
@@ -939,6 +1032,7 @@ function applyConfigRender(countChanged) {
     if (starfield) starfield.visible = S.starfieldEnabled;
     syncAsciiFromState();
     syncSignalFxFromState();
+    syncFeedbackFromState();
     if (!S.pointerFxEnabled) setMouseState(-9999, -9999, 0);
     if (controls) {
         controls.autoRotate = S.autoRotate;
@@ -990,6 +1084,7 @@ function animate() {
 
     // Audio reactivity (always sample; modulates shader + shapes)
     applyAudioFrame();
+    applyModulation();
 
     // God Mode auto-director
     if (S.godModeActive) godDirect();
@@ -1072,6 +1167,12 @@ function animate() {
         renderer.autoClear = true;
         composer.render();
     }
+
+    // Called in the same task as the draw above. The WebGL drawing buffer is
+    // released when the frame is presented, so anything that reads pixels out of
+    // domElement — the snip cover sampler — has to happen here and not on a
+    // timer, where it would read a cleared buffer and get black.
+    postRenderHook?.();
 }
 
 function setLoopRunning(run) {
@@ -1090,6 +1191,7 @@ export {
     getHandles,
     setUiHooks,
     setFrameHook,
+    setPostRenderHook,
     initScene,
     rebuildParticles,
     updateParticles,
@@ -1123,6 +1225,7 @@ export {
     setJoystickSensitivity,
     setSignalFx,
     setSignalPreset,
+    setMidiSource,
     loadModelOffsetSource,
     applyConfigRender
 };

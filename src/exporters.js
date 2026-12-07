@@ -3,6 +3,8 @@
 // Code / image / PLY / OBJ / GLB / WebM video.
 // Pure builders are exported separately for tests.
 // ============================================
+import { socialFormatById, socialExportSize } from './social-formats.js';
+import { CoverPicker, coverScore, frameStats, segmentSeconds, segmentFilename, coverFilename } from './clip.js';
 
 export function downloadBlob(blob, filename) {
     const url = URL.createObjectURL(blob);
@@ -297,7 +299,17 @@ export function createParticleScene() {
 export function exportImage(renderer, composer, camera, { resolution, format, notify }) {
     if (!renderer || !composer) return;
     const resMap = { '1080p': [1920, 1080], '2k': [2560, 1440], '4k': [3840, 2160] };
-    const [w, h] = resMap[resolution] || resMap['1080p'];
+    let size = resMap[resolution] || resMap['1080p'];
+    // Social ids ride the same path as the fixed resolutions. The device cap
+    // matters: a phone that cannot back a 1920-tall buffer returns a black
+    // frame rather than an error, so clamp to what it reports it can do.
+    const social = socialFormatById(resolution);
+    if (social) {
+        const maxSide = Math.min(4096, renderer.capabilities?.maxTextureSize || 4096);
+        const fitted = socialExportSize(social, maxSide);
+        size = [fitted.width, fitted.height];
+    }
+    const [w, h] = size;
     const mime = { png: 'image/png', jpeg: 'image/jpeg', webp: 'image/webp' }[format];
 
     const prevPR = renderer.getPixelRatio();
@@ -348,4 +360,190 @@ export function exportVideo(renderer, { duration = 8, notify }) {
     rec.start(250);
     notify('RECORDING ' + duration + 's...');
     setTimeout(() => rec.stop(), duration * 1000);
+}
+
+// --- Snip recorder: explicit in/out + auto cover ---------------------
+// exportVideo above runs on a blind timer, which cannot capture a phrase or a
+// drop: the interesting moment is rarely 8 seconds after you press a button.
+// This recorder is armed and stopped by the operator, and while it runs it also
+// picks the thumbnail.
+//
+// The cover cannot be recovered from the WebM blob (no decoder), so it is
+// chosen *during* capture: cheap 64px statistics decide which frame is best,
+// and only when a frame beats the current champion by a margin is a
+// full-resolution still taken. One blob is held at a time, so memory stays flat
+// no matter how long the take runs.
+//
+// Sampling rides the renderer's post-render hook rather than a timer. The WebGL
+// drawing buffer is not readable outside the task that drew it (the context is
+// not created with preserveDrawingBuffer), so setInterval would record black.
+// setPostRenderHook is required: without it the video still records, but no
+// cover is chosen, and arm() says so instead of failing silently.
+export function createSnipRecorder(renderer, { notify, setPostRenderHook, coverMaxSide = 1280, sampleEveryMs = 120 } = {}) {
+    let rec = null;
+    let stream = null;
+    let chunks = [];
+    let startMs = 0;
+    let lastSampleAt = 0;
+    let picker = new CoverPicker(240);
+    let bestScore = -1;
+    let coverBlob = null;
+    let lastCoverAt = 0;
+    let pendingCovers = 0;
+    let stopped = false;
+    let coverDone = false;
+    let finalSeconds = 0;
+
+    const statCanvas = document.createElement('canvas');
+    statCanvas.width = 64;
+    statCanvas.height = 64;
+    const statCtx = statCanvas.getContext('2d', { willReadFrequently: true });
+
+    function sourceCanvas() {
+        return renderer?.domElement;
+    }
+
+    function sampleFrame() {
+        const now = performance.now();
+        if (now - lastSampleAt < sampleEveryMs) return;
+        lastSampleAt = now;
+
+        const src = sourceCanvas();
+        if (!src || !src.width) return;
+        // Squaring the sample is deliberate: contrast and exposure are what we
+        // score, and a non-uniform downscale of the whole frame preserves both
+        // without caring about the aspect.
+        statCtx.drawImage(src, 0, 0, src.width, src.height, 0, 0, 64, 64);
+        let image;
+        try {
+            image = statCtx.getImageData(0, 0, 64, 64);
+        } catch {
+            // A tainted or lost context must not kill the recording; skip the
+            // sample instead.
+            return;
+        }
+        const stats = frameStats(image);
+        picker.push(stats, now - startMs);
+
+        const score = coverScore(stats);
+        // Margin + cooldown: without them the first twenty frames all improve on
+        // each other, and each improvement costs a full-resolution encode. 0.04
+        // is well past the noise floor of a 64px estimate, and 400ms caps the
+        // encode rate at ~2/s even in a fast build-up.
+        if (score > bestScore + 0.04 && now - lastCoverAt > 400) {
+            bestScore = score;
+            lastCoverAt = now;
+            captureCover(src);
+        }
+    }
+
+    function captureCover(src) {
+        const k = Math.min(1, coverMaxSide / Math.max(src.width, src.height));
+        const w = Math.max(2, Math.round(src.width * k / 2) * 2);
+        const h = Math.max(2, Math.round(src.height * k / 2) * 2);
+        const out = document.createElement('canvas');
+        out.width = w;
+        out.height = h;
+        out.getContext('2d').drawImage(src, 0, 0, src.width, src.height, 0, 0, w, h);
+        // toBlob is async and the champion may be superseded before it lands, so
+        // the callback writes only if this capture is still the newest request.
+        const ticket = lastCoverAt;
+        pendingCovers++;
+        out.toBlob(blob => {
+            pendingCovers--;
+            if (!blob || ticket !== lastCoverAt) return;
+            coverBlob = blob;
+            // If the take already ended, this is the last word on the cover and
+            // it can go out now rather than having been missed at stop time.
+            if (stopped) releaseCover();
+        }, 'image/png');
+    }
+
+    // The video is ready before the last encode, so the cover is emitted by
+    // whichever side finds pendingCovers at zero: the stop handler if nothing is
+    // in flight, or the encoding callback if something was.
+    function releaseCover() {
+        if (coverDone || pendingCovers !== 0) return;
+        coverDone = true;
+        if (coverBlob) {
+            downloadBlob(coverBlob, coverFilename(finalSeconds));
+            notify('COVER SAVED (' + Math.round(finalSeconds) + 's)');
+        } else {
+            notify('NO COVER CAPTURED');
+        }
+    }
+
+    function detach() {
+        if (typeof setPostRenderHook === 'function') setPostRenderHook(null);
+    }
+
+    return {
+        get active() { return !!rec; },
+
+        arm() {
+            const src = sourceCanvas();
+            if (!src || !src.captureStream) {
+                notify('SNIP UNSUPPORTED IN THIS BROWSER');
+                return false;
+            }
+            if (rec) return false;
+            chunks = [];
+            picker = new CoverPicker(240);
+            bestScore = -1;
+            coverBlob = null;
+            lastCoverAt = 0;
+            lastSampleAt = 0;
+            pendingCovers = 0;
+            stopped = false;
+            coverDone = false;
+            finalSeconds = 0;
+            startMs = performance.now();
+
+            stream = src.captureStream(30);
+            const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9')
+                ? 'video/webm;codecs=vp9'
+                : 'video/webm';
+            rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 12_000_000 });
+            rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+            rec.onstop = () => {
+                stream?.getTracks().forEach(t => t.stop());
+                stream = null;
+                finalSeconds = segmentSeconds(startMs, performance.now());
+                downloadBlob(new Blob(chunks, { type: 'video/webm' }), segmentFilename(finalSeconds));
+                notify('SNIP ' + Math.round(finalSeconds) + 's SAVED');
+                stopped = true;
+                releaseCover();
+            };
+            rec.start(250);
+
+            if (typeof setPostRenderHook === 'function') setPostRenderHook(sampleFrame);
+            else notify('SNIP RECORDING — NO COVER SAMPLER ATTACHED');
+            notify('SNIP ARMED — press STOP to save');
+            return true;
+        },
+
+        stop() {
+            if (!rec) return false;
+            detach();
+            rec.stop();
+            rec = null;
+            return true;
+        },
+
+        // Discards the take: used when the page is hidden or unloaded, where a
+        // half-recorded file would be worse than no file.
+        abort() {
+            if (!rec) return;
+            detach();
+            rec.ondataavailable = null;
+            rec.onstop = null;
+            rec.stop();
+            rec = null;
+            stream?.getTracks().forEach(t => t.stop());
+            stream = null;
+            coverBlob = null;
+            stopped = true;
+            coverDone = true;
+        }
+    };
 }

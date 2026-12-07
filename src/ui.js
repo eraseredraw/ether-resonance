@@ -11,11 +11,17 @@
 import { S, MAX_PARTICLES, DEFAULT_CONFIG, CLOUD_SHAPES, collectConfig } from './state.js';
 import { sanitizeConfig } from './config-validation.js';
 import { getFittedImageRect, IMAGE_LAB_PRESETS, processImagePixels } from './image-lab.js';
+import { SOCIAL_FORMATS, socialFormatById, socialAspect, socialSafeRect } from './social-formats.js';
+import {
+    buildChromaGrid, buildLuminanceGrid, estimateStrokeBudget, gridRowsFor,
+    paintStyleById, planStrokes, renderStrokesToCanvas, strokeProgressForFrame
+} from './painter.js';
 import { SHAPES, setMouseState, setMouseMode, getOffsetSource, setOffsetSource, regenerateOffsets, buildPhotoSource, writeShapePosition } from './shapes.js';
 import { writeParticleColor } from './colors.js';
 import { AudioEngine } from './audio.js';
+import { createMidiEngine } from './midi.js';
 import { DrawingPad } from './drawing.js';
-import { downloadBlob, buildPlyText, buildObjText, buildGlbBuffer, generateExportCode, exportImage, exportVideo } from './exporters.js';
+import { downloadBlob, buildPlyText, buildObjText, buildGlbBuffer, generateExportCode, exportImage, exportVideo, createSnipRecorder } from './exporters.js';
 import * as camera from './camera.js';
 import * as render from './render.js';
 
@@ -63,6 +69,82 @@ function syncJoystickRows() {
         row.classList.toggle('on', S.joystickEnabled);
     });
 }
+
+// ============================================
+// CONTROL PANEL TABS + COLLAPSIBLE SECTIONS
+// ============================================
+// 12 sections split across 5 panes; a pane holds at most 4 sections and each
+// section folds under its own heading, so tuning never means hunting through
+// a long scroll. Boot pane is SIM: the headless placement check measures
+// Retrigger next to the colour selector and needs it painted at start.
+let activeTab = 'sim';
+
+function setControlTab(tab) {
+    activeTab = tab;
+    const panel = document.getElementById('controls');
+    if (!panel) return;
+    panel.classList.add('tabs-ready');
+    panel.querySelectorAll('.section[data-tab]').forEach(section => {
+        section.classList.toggle('tab-active', section.dataset.tab === tab);
+    });
+    panel.querySelectorAll('.tab-btn').forEach(btn => {
+        const on = btn.dataset.tabBtn === tab;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    // Every pane starts at its own top; otherwise switching tabs keeps the
+    // previous pane's scroll offset and shows the middle of the new one.
+    panel.scrollTop = 0;
+}
+
+function getActiveTab() {
+    return activeTab;
+}
+
+// Digit keys must not steal focus from a knob the user is dragging.
+function isFormField(target) {
+    const tag = target?.tagName;
+    return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
+}
+
+const TAB_KEYS = { '1': 'sim', '2': 'fx', '3': 'media', '4': 'out', '5': 'sys' };
+
+// Open the panel and switch to a pane from anywhere (portal, keyboard).
+function revealControlTab(tab) {
+    const panel = document.getElementById('controls');
+    if (panel?.classList.contains('hidden')) toggleControls();
+    setControlTab(tab);
+}
+
+function setupControlTabs() {
+    const panel = document.getElementById('controls');
+    if (!panel) return;
+    panel.querySelectorAll('.tab-btn').forEach(btn => {
+        btn.addEventListener('click', () => setControlTab(btn.dataset.tabBtn));
+    });
+    // Fold state belongs to the section, not the pane: collapsing SIMULATION
+    // and finding it still collapsed later is the point.
+    panel.querySelectorAll('.section[data-tab] h4').forEach(heading => {
+        heading.addEventListener('click', () => heading.parentElement.classList.toggle('collapsed'));
+    });
+    setControlTab(activeTab);
+}
+
+// Signal FX controls: panel id, state suffix, label precision. The feedback
+// zoom needs three decimals — 1.004 is the whole effect, and 1.00 reads as off.
+const SIGNAL_CONTROLS = [
+    { key: 'curvature', id: 'signal-curvature', dp: 2 },
+    { key: 'scanlines', id: 'signal-scanlines', dp: 2 },
+    { key: 'grain', id: 'signal-grain', dp: 2 },
+    { key: 'glitch', id: 'signal-glitch', dp: 2 },
+    { key: 'edgeGlow', id: 'signal-edge', dp: 2 },
+    { key: 'chroma', id: 'signal-chroma', dp: 2 },
+    { key: 'fold', id: 'signal-fold', dp: 2 },
+    { key: 'bands', id: 'signal-bands', dp: 2 },
+    { key: 'feedback', id: 'signal-feedback', dp: 2 },
+    { key: 'feedbackZoom', id: 'signal-smear', dp: 3 },
+    { key: 'feedbackDrift', id: 'signal-drift', dp: 3 }
+];
 
 const PITCH_SHAPES = ['cube', 'plane', 'moire', 'tesseract', 'ruled'];
 
@@ -157,17 +239,17 @@ function updateUIFromState() {
     document.getElementById('joystick-toggle').checked = S.joystickEnabled;
     document.getElementById('joystick-sens').value = S.joystickSensitivity;
     document.getElementById('joystick-sens-value').textContent = S.joystickSensitivity.toFixed(1);
-    for (const [key, label] of Object.entries({
-        curvature: 'signal-curvature', scanlines: 'signal-scanlines',
-        grain: 'signal-grain', glitch: 'signal-glitch',
-        edgeGlow: 'signal-edge', chroma: 'signal-chroma'
-    })) {
-        const input = document.getElementById(label);
-        const value = document.getElementById(label + '-value');
+    for (const { key, id, dp } of SIGNAL_CONTROLS) {
+        const input = document.getElementById(id);
+        const value = document.getElementById(id + '-value');
         const stateKey = 'signal' + key[0].toUpperCase() + key.slice(1);
         if (input) input.value = S[stateKey];
-        if (value) value.textContent = Number(S[stateKey]).toFixed(2);
+        if (value) value.textContent = Number(S[stateKey]).toFixed(dp);
     }
+    const midiInput = document.getElementById('midi-intensity');
+    const midiValue = document.getElementById('midi-intensity-value');
+    if (midiInput) midiInput.value = S.midiIntensity;
+    if (midiValue) midiValue.textContent = Number(S.midiIntensity).toFixed(2);
     syncJoystickRows();
     updateHudFormName();
 }
@@ -505,10 +587,13 @@ function writeConfigToState(cfg) {
     if (typeof cfg.pointerFxEnabled === 'boolean') S.pointerFxEnabled = cfg.pointerFxEnabled;
     if (typeof cfg.joystickEnabled === 'boolean') S.joystickEnabled = cfg.joystickEnabled;
     if (typeof cfg.joystickSensitivity === 'number') S.joystickSensitivity = cfg.joystickSensitivity;
-    for (const key of ['curvature', 'scanlines', 'grain', 'glitch', 'edgeGlow', 'chroma']) {
+    for (const { key } of SIGNAL_CONTROLS) {
         const cfgKey = 'signal' + key[0].toUpperCase() + key.slice(1);
         if (typeof cfg[cfgKey] === 'number') S[cfgKey] = cfg[cfgKey];
     }
+    // Not part of SIGNAL_CONTROLS/collectConfig, but a preset or reset may
+    // still carry it, so it is applied when present and left alone otherwise.
+    if (typeof cfg.midiIntensity === 'number') S.midiIntensity = cfg.midiIntensity;
     return countChanged;
 }
 
@@ -522,7 +607,7 @@ function applyConfig(cfg) {
 // ============================================
 // PRESETS
 // ============================================
-function savePreset(slot = 1, btn = null) {
+function savePreset(slot = 1, btn = null, label = null) {
     const preset = collectConfig();
     preset.savedAt = new Date().toISOString();
     localStorage.setItem('ether-preset-' + slot, JSON.stringify(preset));
@@ -536,19 +621,21 @@ function savePreset(slot = 1, btn = null) {
             btn.style.background = '';
         }, 1000);
     }
-    showNotification(`PRESET ${slot} SAVED`);
+    // The quick slot beside the scene controls is not numbered in the UI, so
+    // telling the user "PRESET 4 SAVED" names a slot they cannot see.
+    showNotification(`PRESET ${label || slot} SAVED`);
 }
 
-function loadPreset(slot = 1) {
+function loadPreset(slot = 1, label = null) {
     const saved = localStorage.getItem('ether-preset-' + slot);
     if (!saved) {
-        showNotification(`NO PRESET IN SLOT ${slot}`);
+        showNotification(`NO PRESET IN SLOT ${label || slot}`);
         return;
     }
     try {
         const preset = JSON.parse(saved);
         applyConfig(preset);
-        showNotification(`PRESET ${slot} LOADED`);
+        showNotification(`PRESET ${label || slot} LOADED`);
     } catch {
         showNotification('PRESET CORRUPTED');
     }
@@ -759,6 +846,311 @@ function closeImageLab() {
     modal.hidden = true;
     imageLabImage = null;
     document.getElementById('btn-upload-image')?.focus();
+}
+
+// ============================================
+// PAINT — progressive stroke rendering
+// ============================================
+// The painter module is pure; this block is the only place that touches the
+// DOM. Reveal is driven by strokeProgressForFrame so the timeline stays
+// monotonic, and audio mode scales the *pace* rather than re-planning the
+// strokes — re-planning every frame would make the drawing shimmer and would
+// cost a full CDF sample per stroke per frame.
+const PAINT_MAX_SIDE = 480;
+let paintStrokes = null;
+let paintStyleId = 'pencil';
+let paintRaf = 0;
+let paintFrame = 0;
+let paintPlaying = false;
+let paintRevealed = 0;
+
+function paintCanvas() {
+    return document.getElementById('paint-preview');
+}
+
+function paintHint(text) {
+    const el = document.getElementById('paint-hint');
+    if (el) el.textContent = text;
+}
+
+// Sample the loaded image into a buffer the painter can read. Sized to the
+// image's own shape: forcing 480x300 would stretch every painting.
+function paintSourceData() {
+    if (!imageLabImage) return null;
+    const iw = imageLabImage.naturalWidth || imageLabImage.width;
+    const ih = imageLabImage.naturalHeight || imageLabImage.height;
+    if (!(iw > 0) || !(ih > 0)) return null;
+    const k = Math.min(1, PAINT_MAX_SIDE / Math.max(iw, ih));
+    const w = Math.max(2, Math.round(iw * k));
+    const h = Math.max(2, Math.round(ih * k));
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const ctx = off.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(imageLabImage, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h);
+}
+
+function preparePaint() {
+    const canvas = paintCanvas();
+    if (!canvas) return false;
+    const data = paintSourceData();
+    if (!data) {
+        paintHint('Load an image first (UPLOAD → Image).');
+        showNotification('PAINT NEEDS AN IMAGE');
+        return false;
+    }
+    const style = paintStyleById(paintStyleId);
+    if (!style) return false;
+
+    canvas.width = data.width;
+    canvas.height = data.height;
+
+    const cols = Math.max(8, Math.min(64, Math.round(data.width / 8)));
+    const rows = gridRowsFor(data, data.width, data.height, cols);
+    const lum = buildLuminanceGrid(data, data.width, data.height, cols);
+    const wanted = parseInt(document.getElementById('paint-count')?.value, 10) || 1400;
+    const count = estimateStrokeBudget(data.width, data.height, Math.max(wanted, 4000));
+    // chroma only matters for the styles that read colour; skipping the second
+    // box-average halves the prep cost on pencil/charcoal/linocut.
+    const chroma = style.hueFromImage ? buildChromaGrid(data, data.width, data.height, cols) : null;
+    paintStrokes = planStrokes(lum, cols, rows, {
+        style: paintStyleId,
+        seed: 20260101,
+        count: Math.max(200, count || wanted),
+        chroma
+    });
+    paintHint(`${paintStrokes.length} strokes · ${style.label}`);
+    return true;
+}
+
+function drawPaint(revealed) {
+    const canvas = paintCanvas();
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#080a0e';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    renderStrokesToCanvas(ctx, paintStrokes, revealed, paintStyleId, canvas.width, canvas.height);
+    paintRevealed = revealed;
+}
+
+function stopPaint() {
+    paintPlaying = false;
+    if (paintRaf) cancelAnimationFrame(paintRaf);
+    paintRaf = 0;
+}
+
+function playPaint() {
+    if (!paintStrokes || !paintStrokes.length) {
+        if (!preparePaint()) return;
+    }
+    stopPaint();
+    paintPlaying = true;
+    paintFrame = 0;
+    const seconds = parseFloat(document.getElementById('paint-seconds')?.value) || 6;
+    const audioDrive = !!document.getElementById('paint-audio')?.checked;
+    const total = paintStrokes.length;
+    let last = performance.now();
+
+    const step = () => {
+        if (!paintPlaying) return;
+        const now = performance.now();
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+
+        let revealed;
+        if (audioDrive) {
+            // Pace follows the track: a loud passage advances more strokes per
+            // second, a beat dumps a burst. The count itself never decreases.
+            const eng = render.getAudioEngine();
+            const f = eng && eng.active ? eng.getFrame() : { level: 0, beat: false };
+            const base = total / Math.max(0.5, seconds);
+            const rate = base * (1 + (f.level || 0) * 2.2) + (f.beat ? base * 0.8 : 0);
+            revealed = Math.min(total, Math.floor(paintRevealed + rate * dt));
+            if (revealed <= paintRevealed && paintRevealed < total) revealed = paintRevealed + 1;
+        } else {
+            paintFrame += dt * 60;
+            revealed = strokeProgressForFrame(total, paintFrame, 60, seconds);
+        }
+
+        drawPaint(revealed);
+        if (revealed >= total) {
+            stopPaint();
+            paintHint('Done · ' + total + ' strokes');
+            return;
+        }
+        paintRaf = requestAnimationFrame(step);
+    };
+    drawPaint(0);
+    paintRaf = requestAnimationFrame(step);
+}
+
+function applyPaintToParticles() {
+    const canvas = paintCanvas();
+    if (!canvas || !paintStrokes) {
+        showNotification('NOTHING PAINTED YET');
+        return;
+    }
+    if (paintRevealed === 0) drawPaint(paintStrokes.length);
+    photoSource = buildPhotoSourceFromImage(canvas, S.particleCount);
+    if (!S.photoMode) {
+        prePhotoSource = getOffsetSource();
+        S.photoMode = true;
+        const button = document.getElementById('btn-photo');
+        if (button) {
+            button.textContent = '📸 PHOTO: ON';
+            button.classList.add('active');
+        }
+    }
+    setOffsetSource(photoSource);
+    regenerateOffsets(S.particleCount);
+    S.colorsDirty = true;
+    render.updateParticles();
+    showNotification('PAINTING APPLIED TO PARTICLES');
+}
+
+function setupPaint() {
+    document.querySelectorAll('[data-paint]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            paintStyleId = btn.dataset.paint;
+            document.querySelectorAll('[data-paint]').forEach(b =>
+                b.classList.toggle('active', b === btn));
+            stopPaint();
+            if (preparePaint()) drawPaint(0);
+        });
+    });
+    document.getElementById('paint-count')?.addEventListener('input', e => {
+        document.getElementById('paint-count-value').textContent = e.target.value;
+    });
+    document.getElementById('paint-seconds')?.addEventListener('input', e => {
+        document.getElementById('paint-seconds-value').textContent = Number(e.target.value).toFixed(1);
+    });
+    document.getElementById('btn-paint-play')?.addEventListener('click', playPaint);
+    document.getElementById('btn-paint-stop')?.addEventListener('click', () => {
+        stopPaint();
+        paintHint('Stopped at ' + paintRevealed + ' strokes');
+    });
+    document.getElementById('btn-paint-apply')?.addEventListener('click', applyPaintToParticles);
+    document.querySelector('[data-paint="pencil"]')?.classList.add('active');
+    // A hidden tab must not keep a second rAF loop alive next to the renderer's.
+    document.addEventListener('visibilitychange', () => { if (document.hidden) stopPaint(); });
+}
+
+// ============================================
+// MIDI ENGINE
+// ============================================
+// Notes feed the same modulation channels as audio (see render.applyModulation),
+// so a keyboard and a track can drive the field at once without fighting.
+// "Grow forms" turns note attacks into shape changes: the register picks which
+// organism, so playing low-to-high walks the shape list like a performer would.
+let midiEngine = null;
+let midiLastCount = 0;
+
+const MIDI_GROW_SHAPES = CLOUD_SHAPES.map(c => c.shape);
+
+function setMidiStatus(text, cls) {
+    const el = document.getElementById('midi-status');
+    if (!el) return;
+    el.textContent = text;
+    el.className = 'audio-status' + (cls ? ' ' + cls : '');
+}
+
+// Registered with render as the modulation source. It is pulled once per frame
+// rather than pushed on note events, because the note envelope is a function of
+// elapsed time: a pushed snapshot would hold the attack value for as long as a
+// key stayed down. The meter and the shape trigger read the same frame the
+// field does, so all three move together.
+function midiFrame() {
+    if (!midiEngine || !midiEngine.active) return null;
+    const f = midiEngine.frame();
+
+    const meter = document.getElementById('midi-level');
+    if (meter) meter.style.width = Math.min(100, f.energy * 100).toFixed(1) + '%';
+
+    // Attack detection: a rising note count means keys were pressed since the
+    // last frame, not released. Only then does the shape move, so holding a
+    // chord does not strobe through ten forms.
+    if (f.count > midiLastCount && document.getElementById('midi-grow')?.checked) {
+        const idx = Math.min(MIDI_GROW_SHAPES.length - 1, Math.max(0, Math.floor(f.pitch * MIDI_GROW_SHAPES.length)));
+        const shape = MIDI_GROW_SHAPES[idx];
+        if (shape && shape !== S.currentShape && !S.isMorphing) {
+            render.morphToShape(shape, 1.1);
+            uiHooks.updateHudFormName();
+        }
+    }
+    midiLastCount = f.count;
+    return f;
+}
+
+async function toggleMidi() {
+    const btn = document.getElementById('btn-midi-toggle');
+    if (midiEngine && midiEngine.active) {
+        midiEngine.close();
+        midiEngine = null;
+        midiLastCount = 0;
+        if (btn) btn.textContent = '🎹 Enable MIDI';
+        setMidiStatus('OFF');
+        showNotification('MIDI OFF');
+        return;
+    }
+    if (!createMidiEngine({}).supported) {
+        setMidiStatus('UNSUPPORTED', 'danger');
+        showNotification('WEB MIDI NOT SUPPORTED HERE');
+        return;
+    }
+    try {
+        midiEngine = createMidiEngine({ now: () => performance.now() });
+        const ports = await midiEngine.open();
+        if (btn) btn.textContent = '🎹 MIDI: ON';
+        if (!ports.length) {
+            setMidiStatus('NO DEVICE', 'danger');
+            showNotification('MIDI OPENED BUT NO INPUTS FOUND');
+            return;
+        }
+        setMidiStatus(ports.length + ' DEVICE' + (ports.length > 1 ? 'S' : '') + ': ' + ports[0]);
+        showNotification('MIDI READY: ' + ports[0]);
+    } catch (err) {
+        midiEngine = null;
+        if (btn) btn.textContent = '🎹 Enable MIDI';
+        const msg = String(err?.message || '');
+        // Permission denial and absence are different failures and the user
+        // needs different advice for each, so they are not collapsed together.
+        setMidiStatus(msg.includes('UNSUPPORTED') ? 'UNSUPPORTED' : 'DENIED', 'danger');
+        showNotification(msg.includes('UNSUPPORTED')
+            ? 'WEB MIDI NOT SUPPORTED'
+            : 'MIDI PERMISSION DENIED');
+    }
+}
+
+function setupMidi() {
+    // Registered unconditionally: midiFrame() reports null when no device is
+    // open, which the modulator treats as silence. Wiring it per-connection
+    // would leave a stale source behind if a toggle failed midway.
+    render.setMidiSource(midiFrame);
+    document.getElementById('btn-midi-toggle')?.addEventListener('click', toggleMidi);
+    document.getElementById('btn-midi-clear')?.addEventListener('click', () => {
+        midiEngine?._notes.clear();
+        midiLastCount = 0;
+        const meter = document.getElementById('midi-level');
+        if (meter) meter.style.width = '0%';
+        showNotification('ALL NOTES OFF');
+    });
+    document.getElementById('midi-intensity')?.addEventListener('input', e => {
+        S.midiIntensity = parseFloat(e.target.value);
+        document.getElementById('midi-intensity-value').textContent = S.midiIntensity.toFixed(2);
+    });
+    // A hidden tab suspends the render loop, but the MIDI device keeps delivering
+    // events, so notes held when the user switched away would still read as "down"
+    // on return and pin the field at full energy. Clear them on the way out; the
+    // modulation source needs no unregistration because it reads live note state.
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && midiEngine) {
+            midiEngine._notes.clear();
+            midiLastCount = 0;
+            const meter = document.getElementById('midi-level');
+            if (meter) meter.style.width = '0%';
+        }
+    });
 }
 
 // ============================================
@@ -1121,15 +1513,11 @@ function setupEventListeners() {
     });
 
     // --- Signal FX sliders (curvature/scanlines/grain/glitch/edge/chroma) ---
-    for (const [key, label] of Object.entries({
-        curvature: 'signal-curvature', scanlines: 'signal-scanlines',
-        grain: 'signal-grain', glitch: 'signal-glitch',
-        edgeGlow: 'signal-edge', chroma: 'signal-chroma'
-    })) {
-        document.getElementById(label)?.addEventListener('input', e => {
+    for (const { key, id, dp } of SIGNAL_CONTROLS) {
+        document.getElementById(id)?.addEventListener('input', e => {
             const value = parseFloat(e.target.value);
             render.setSignalFx(key, value);
-            document.getElementById(label + '-value').textContent = value.toFixed(2);
+            document.getElementById(id + '-value').textContent = value.toFixed(dp);
         });
     }
     for (const button of document.querySelectorAll('[data-signal-preset]')) {
@@ -1177,6 +1565,46 @@ function setupEventListeners() {
         });
     });
 
+    // --- Snip (explicit in/out + automatic cover) ---
+    // One recorder per session, created against the live renderer: it captures
+    // renderer.domElement, so a new instance is only needed if the canvas is
+    // ever replaced, which it is not.
+    let snip = null;
+    const snipButtons = () => {
+        const arm = document.getElementById('btn-snip-arm');
+        const stop = document.getElementById('btn-snip-stop');
+        const on = !!snip?.active;
+        if (arm) {
+            arm.disabled = on;
+            arm.textContent = on ? '⏺ ARMED' : '⏺ Snip: Arm';
+        }
+        if (stop) stop.disabled = !on;
+        const hint = document.getElementById('snip-hint');
+        if (hint) hint.textContent = on
+            ? 'Recording — press STOP at the out point. Cover is picked automatically.'
+            : 'Arm marks the in point, Stop the out point. The best frame is saved as a cover automatically.';
+    };
+    document.getElementById('btn-snip-arm')?.addEventListener('click', () => {
+        const { renderer } = render.getRenderContext();
+        if (!snip) snip = createSnipRecorder(renderer, {
+            notify: showNotification,
+            setPostRenderHook: render.setPostRenderHook
+        });
+        if (snip.arm()) snipButtons();
+    });
+    document.getElementById('btn-snip-stop')?.addEventListener('click', () => {
+        if (snip?.stop()) snipButtons();
+    });
+    snipButtons();
+    // A hidden tab or a swiped-away page must not leave a MediaRecorder and a
+    // 120ms sampler running against a suspended render loop.
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden && snip?.active) { snip.abort(); snipButtons(); }
+    });
+    window.addEventListener('pagehide', () => {
+        if (snip?.active) { snip.abort(); snipButtons(); }
+    });
+
     // --- Aspect ratio ---
     document.getElementById('btn-aspect-1-1')?.addEventListener('click', () => setAspectRatio('1:1'));
     document.getElementById('btn-aspect-16-9')?.addEventListener('click', () => setAspectRatio('16:9'));
@@ -1199,7 +1627,11 @@ function setupEventListeners() {
     document.getElementById('btn-build-3d')?.addEventListener('click', toggleLiveUpdate);
     document.getElementById('btn-play-pause')?.addEventListener('click', togglePlayPause);
     document.getElementById('btn-copy-prompt')?.addEventListener('click', copyPrompt);
-    document.getElementById('btn-save-local')?.addEventListener('click', () => savePreset(4, document.getElementById('btn-save-local')));
+    document.getElementById('btn-save-local')?.addEventListener('click', () => savePreset(4, document.getElementById('btn-save-local'), 'LOCAL'));
+    // Slot 4 is the quick save that lives beside the scene controls, so it needs
+    // its own loader: the numbered Load buttons only reach slots 1–3, and a save
+    // nobody can read back is not a save.
+    document.getElementById('btn-load-local')?.addEventListener('click', () => loadPreset(4, 'LOCAL'));
     document.getElementById('btn-publish')?.addEventListener('click', publishPreset);
     document.getElementById('btn-ai-guide')?.addEventListener('click', toggleGuide);
     document.getElementById('btn-guide-close')?.addEventListener('click', () => { document.getElementById('guide').classList.add('hidden'); });
@@ -1259,6 +1691,10 @@ function setupEventListeners() {
     });
 
     // --- Panel toggles ---
+    setupControlTabs();
+    setupSocialFraming();
+    setupPaint();
+    setupMidi();
     document.getElementById('hud-toggle')?.addEventListener('click', toggleHUD);
     document.getElementById('controls-toggle')?.addEventListener('click', toggleControls);
 
@@ -1273,6 +1709,7 @@ function setupEventListeners() {
     document.getElementById('portal-image-lab')?.addEventListener('click', event => {
         event.preventDefault();
         closePortal();
+        revealControlTab('media');
         uploadFile('image');
     });
     document.getElementById('portal')?.addEventListener('click', event => {
@@ -1287,6 +1724,13 @@ function setupEventListeners() {
         }
         if (e.key === 'Escape' && !document.getElementById('image-lab').hidden) {
             closeImageLab();
+            return;
+        }
+        // 1..5 jump between panes — the reason the tab bar exists on a phone
+        // where hunting through 12 collapsed sections is worse than one key.
+        if (TAB_KEYS[e.key] && !isFormField(e.target)) {
+            e.preventDefault();
+            revealControlTab(TAB_KEYS[e.key]);
             return;
         }
         if (e.key === 'Tab') {
@@ -1379,6 +1823,97 @@ function setAspectRatio(ratio) {
     S.activeAspect = w / h;
     render.applyAspect();
     showNotification(`ASPECT RATIO: ${ratio}`);
+    positionSafeArea();
+}
+
+// ============================================
+// SOCIAL FRAMING
+// ============================================
+// One button does three things that used to be three separate chores: letterbox
+// the canvas to the upload's shape, arm the export size, and show where app
+// chrome will sit on top of the result. The guides are a sibling DIV over the
+// canvas, never a pass in the composer, so they cannot leak into an export.
+let activeSocial = null;
+
+function applySocialFormat(id) {
+    const format = socialFormatById(id);
+    if (!format) {
+        showNotification('UNKNOWN FORMAT');
+        return;
+    }
+    activeSocial = format;
+    S.activeAspect = socialAspect(format);
+    render.applyAspect();
+
+    // Arm the same size in the export dropdown so "Wallpapers" afterwards
+    // produces this frame rather than a generic 16:9 one.
+    const select = document.getElementById('export-resolution');
+    if (select && [...select.options].some(o => o.value === format.id)) {
+        select.value = format.id;
+    }
+
+    const hint = document.getElementById('social-hint');
+    if (hint) hint.textContent = `${format.label} · ${format.width}×${format.height} · ${format.note}`;
+    positionSafeArea();
+    showNotification('FRAMING: ' + format.label.toUpperCase());
+}
+
+// Mirrors the letterboxed canvas rect. Reading the canvas rather than the
+// window is the whole point: applyAspect centres a shorter frame with margins,
+// and guides computed from the viewport would sit outside the picture.
+function positionSafeArea() {
+    const overlay = document.getElementById('safe-area');
+    if (!overlay) return;
+    const canvas = render.getHandles?.()?.renderer?.domElement;
+    const on = !overlay.hidden;
+    if (!on || !canvas) return;
+
+    const r = canvas.getBoundingClientRect();
+    overlay.hidden = false;
+    overlay.style.left = Math.round(r.left) + 'px';
+    overlay.style.top = Math.round(r.top) + 'px';
+    overlay.style.width = Math.round(r.width) + 'px';
+    overlay.style.height = Math.round(r.height) + 'px';
+
+    // Fall back to the gentlest frame when no social format is armed yet.
+    const safe = socialSafeRect(activeSocial || socialFormatById('post'));
+    overlay.style.setProperty('--safe-top', (safe.top * 100) + '%');
+    overlay.style.setProperty('--safe-bottom', (safe.bottom * 100) + '%');
+    overlay.style.setProperty('--safe-left', (safe.left * 100) + '%');
+    overlay.style.setProperty('--safe-right', (safe.right * 100) + '%');
+}
+
+function toggleSafeArea(on) {
+    const overlay = document.getElementById('safe-area');
+    if (!overlay) return;
+    overlay.hidden = !on;
+    if (on) positionSafeArea();
+}
+
+function setupSocialFraming() {
+    const select = document.getElementById('export-resolution');
+    if (select) {
+        // Appended, not replaced: the 1080p/2K/4K options are what a wallpaper
+        // run wants, and the social ids resolve through the same export path.
+        const group = document.createElement('optgroup');
+        group.label = 'Social';
+        for (const f of SOCIAL_FORMATS) {
+            const opt = document.createElement('option');
+            opt.value = f.id;
+            opt.textContent = `${f.label} (${f.width}×${f.height})`;
+            group.appendChild(opt);
+        }
+        select.appendChild(group);
+    }
+    document.querySelectorAll('[data-social]').forEach(btn => {
+        btn.addEventListener('click', () => applySocialFormat(btn.dataset.social));
+    });
+    document.getElementById('safe-area-toggle')?.addEventListener('change', e => {
+        toggleSafeArea(e.target.checked);
+    });
+    // Rotation and desktop window drags both move the letterbox.
+    window.addEventListener('resize', positionSafeArea);
+    window.addEventListener('orientationchange', () => setTimeout(positionSafeArea, 250));
 }
 
 // ============================================
@@ -1434,4 +1969,6 @@ export { showNotification, updateLoading, setAudioStatus, updateHudFormName, upd
     applyConfig, savePreset, loadPreset, publishPreset, loadCloudShape, exportCode, copyCode,
     exportPly, exportObj, exportGlb, uploadFile, handleUpload, loadImageFile, buildPhotoSourceFromImage ,
     setupEventListeners, setupDragAndDrop, randomize, setForm, setAspectRatio,
-    writeConfigToState, reset, toggleCameraMode, flipCameraMode, rebuildAsciiSetOptions };
+    writeConfigToState, reset, toggleCameraMode, flipCameraMode, rebuildAsciiSetOptions,
+    setControlTab, getActiveTab, applySocialFormat, toggleSafeArea, positionSafeArea,
+    playPaint, stopPaint, applyPaintToParticles };

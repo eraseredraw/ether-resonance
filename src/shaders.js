@@ -112,9 +112,10 @@ export function createRGBShiftPass(amount = 0.003) {
     });
 }
 
-// Independent analog-signal pass. The treatment is authored for Resonance:
-// stable frame mapping, temporal line displacement, phosphor edge shading,
-// restrained sensor grain, chroma separation and a luminance-edge halo.
+// Independent analog-signal pass, authored for Resonance. Stages in order:
+// symmetric barrel bend (never crops — the border is clamped, not darkened),
+// resonant band ringing, bent-signal row tears, chroma separation, phosphor
+// scanlines, voltage folding, sensor grain and a luminance-edge halo.
 export const SIGNAL_FX_FRAGMENT = `
 uniform sampler2D tDiffuse;
 uniform vec2 uResolution;
@@ -125,6 +126,8 @@ uniform float uGrain;
 uniform float uGlitch;
 uniform float uEdgeGlow;
 uniform float uChroma;
+uniform float uFold;
+uniform float uBands;
 varying vec2 vUv;
 
 float signalHash(vec2 p) {
@@ -139,16 +142,21 @@ float luminanceAt(vec2 uv) {
 void main() {
     vec2 centered = vUv * 2.0 - 1.0;
     float radius2 = dot(centered, centered);
-    // Symmetric barrel bend only. Sampling is clamped to the frame edge, so the
-    // border repeats instead of going black — the frame never looks cropped.
-    // No vignette: edge darkening read as a crop the moment a slider moved.
     vec2 uv = 0.5 + centered * (1.0 + uCurvature * radius2 * 0.06);
 
+    // Resonant bands: a slow standing wave along Y drags the scanline sideways.
+    // Two detuned sines so the ringing never settles into a plain comb.
+    float rows = max(uResolution.y / 3.0, 24.0);
+    float ring = sin(uv.y * rows * 1.7 + uTime * 2.1)
+        * sin(uv.y * rows * 0.37 - uTime * 0.9);
+    uv.x += ring * 0.012 * uBands;
+
+    // Bent-signal tears: whole rows jump sideways on a slow hash tick.
     float row = floor(uv.y * uResolution.y);
     float tick = floor(uTime * 24.0);
     float tear = step(0.965, signalHash(vec2(row, tick)));
-    float tearShift = (signalHash(vec2(row + 41.0, tick)) - 0.5) * 0.08 * uGlitch * tear;
-    uv.x += tearShift;
+    uv.x += (signalHash(vec2(row + 41.0, tick)) - 0.5) * 0.08 * uGlitch * tear;
+
     vec2 direction = normalize(centered + vec2(0.0001));
     vec2 channelOffset = direction * (0.002 + 0.012 * uChroma) * (0.25 + radius2);
     float red = texture2D(tDiffuse, clamp(uv + channelOffset, 0.0, 1.0)).r;
@@ -156,8 +164,18 @@ void main() {
     float blue = texture2D(tDiffuse, clamp(uv - channelOffset, 0.0, 1.0)).b;
     vec3 color = vec3(red, green, blue);
 
+    // Band gating after sampling: the ringing dims rows rather than smearing
+    // the chroma taps that already resolved at this offset.
+    color *= 1.0 - uBands * 0.28 * smoothstep(0.35, 1.0, abs(ring));
+
     float scan = 0.5 + 0.5 * sin(uv.y * uResolution.y * 3.14159265);
     color *= 1.0 - uScanlines * (0.08 + 0.20 * scan);
+
+    // Voltage folding: luminance is pushed through a triangle transfer curve and
+    // the hue is kept, so highlights stack into repeating bands of one tone.
+    float lum = dot(color, vec3(0.2126, 0.7152, 0.0722));
+    float foldCurve = abs(fract(lum * 3.0) - 0.5) * 2.0;
+    color *= mix(1.0, 0.25 + 0.75 * foldCurve, uFold);
 
     float grain = signalHash(floor(gl_FragCoord.xy) + vec2(tick * 17.0, tick * 7.0)) - 0.5;
     color += grain * uGrain * 0.12;
@@ -182,7 +200,9 @@ export function createSignalFxPass() {
             uGrain: { value: 0 },
             uGlitch: { value: 0 },
             uEdgeGlow: { value: 0 },
-            uChroma: { value: 0 }
+            uChroma: { value: 0 },
+            uFold: { value: 0 },
+            uBands: { value: 0 }
         },
         vertexShader: `
         varying vec2 vUv;
@@ -192,6 +212,121 @@ export function createSignalFxPass() {
         }`,
         fragmentShader: SIGNAL_FX_FRAGMENT
     });
+}
+
+// ============================================
+// FEEDBACK pass (ping-pong)
+// ============================================
+// The frame is mixed with its own history, and the history is written back
+// through a second target: reading and writing the same texture is undefined in
+// WebGL, so two targets swap every frame. Because the blend is a mix (not an
+// add), history decays geometrically and cannot blow up to white.
+//
+// Targets are half the drawing buffer: cheaper on a phone, and the bilinear
+// upsample reads as soft phosphor bloom rather than a hard ghost.
+export const FEEDBACK_FRAGMENT = `
+uniform sampler2D tDiffuse;
+uniform sampler2D tPrev;
+uniform float uAmount;
+uniform float uZoom;
+uniform float uDrift;
+varying vec2 vUv;
+
+vec3 tapHistory(vec2 uv) {
+    return texture2D(tPrev, clamp(uv, 0.0, 1.0)).rgb;
+}
+
+void main() {
+    vec2 centered = vUv - 0.5;
+    // History is resampled slightly scaled and shifted, so each generation
+    // smears toward the drift direction instead of sitting still.
+    vec2 huv = 0.5 + centered * uZoom + vec2(0.0, uDrift);
+    vec3 prev = tapHistory(huv);
+    vec3 cur = texture2D(tDiffuse, vUv).rgb;
+    gl_FragColor = vec4(mix(cur, prev, uAmount), 1.0);
+}
+`;
+
+export function createFeedbackPass() {
+    const pass = new ShaderPass({
+        uniforms: {
+            tDiffuse: { value: null },
+            tPrev: { value: null },
+            uAmount: { value: 0 },
+            uZoom: { value: 1 },
+            uDrift: { value: 0 }
+        },
+        vertexShader: `
+        varying vec2 vUv;
+        void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }`,
+        fragmentShader: FEEDBACK_FRAGMENT
+    });
+
+    let rtA = null;
+    let rtB = null;
+    let sized = null;
+
+    pass.ensureTargets = function (renderer, width, height) {
+        const w = Math.max(1, Math.floor(width / 2));
+        const h = Math.max(1, Math.floor(height / 2));
+        if (sized && sized.w === w && sized.h === h) return;
+        for (const rt of [rtA, rtB]) if (rt) rt.dispose();
+        const opts = {
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            format: THREE.RGBAFormat,
+            depthBuffer: false,
+            stencilBuffer: false
+        };
+        rtA = new THREE.WebGLRenderTarget(w, h, opts);
+        rtB = new THREE.WebGLRenderTarget(w, h, opts);
+        sized = { w, h };
+    };
+
+    // Drop the accumulated history: called when the pass is switched on so a
+    // stale frame from before the panel was touched cannot flash back in.
+    pass.resetHistory = function (renderer) {
+        if (!rtA || !rtB || !renderer) return;
+        for (const rt of [rtA, rtB]) {
+            renderer.setRenderTarget(rt);
+            renderer.clear(true, false, false);
+        }
+        renderer.setRenderTarget(null);
+    };
+
+    pass.disposeTargets = function () {
+        for (const rt of [rtA, rtB]) if (rt) rt.dispose();
+        rtA = rtB = null;
+        sized = null;
+    };
+
+    pass.render = function (renderer, writeBuffer, readBuffer) {
+        // The render target carries its own size; texture.image is not guaranteed to
+        // be populated on every three.js build.
+        pass.ensureTargets(renderer, readBuffer.width, readBuffer.height);
+
+        pass.uniforms.tDiffuse.value = readBuffer.texture;
+        pass.uniforms.tPrev.value = rtA.texture;
+        pass.fsQuad.material = pass.material;
+
+        // 1. Blend the current frame with the previous generation into rtB.
+        renderer.setRenderTarget(rtB);
+        pass.fsQuad.render(renderer);
+
+        // 2. Emit the same blend to the composer's write buffer (or the screen
+        //    when this happens to be the last enabled pass).
+        renderer.setRenderTarget(pass.renderToScreen ? null : writeBuffer);
+        pass.fsQuad.render(renderer);
+
+        const swap = rtA;
+        rtA = rtB;
+        rtB = swap;
+    };
+
+    return pass;
 }
 
 // ============================================

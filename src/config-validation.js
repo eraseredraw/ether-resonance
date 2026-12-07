@@ -30,7 +30,13 @@ const NUMBERS = {
     signalGrain: [0, 1],
     signalGlitch: [0, 1],
     signalEdgeGlow: [0, 1],
-    signalChroma: [0, 1]
+    signalChroma: [0, 1],
+    signalFold: [0, 1],
+    signalBands: [0, 1],
+    signalFeedback: [0, 0.95],
+    signalFeedbackZoom: [0.9, 1.12],
+    signalFeedbackDrift: [-0.03, 0.03],
+    midiIntensity: [0, 2]
 };
 
 const BOOLEANS = [

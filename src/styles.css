@@ -372,6 +372,80 @@ button {
     opacity: 0.85;
 }
 
+/* ============================================
+   TABS — the 12 sections live in 5 panes so the
+   panel is never a long scroll. Sticky inside the
+   scrolling panel; bleeds into the panel padding.
+   ============================================ */
+.tab-bar {
+    position: sticky;
+    top: calc(-1 * var(--sp-5));
+    z-index: 6;
+    display: flex;
+    gap: var(--sp-1);
+    margin: 0 calc(-1 * var(--sp-5)) var(--sp-4);
+    padding: var(--sp-2) var(--sp-5);
+    background: linear-gradient(180deg, rgba(20, 23, 30, 0.98) 72%, rgba(20, 23, 30, 0));
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+}
+
+.tab-bar::-webkit-scrollbar { display: none; }
+
+.tab-btn {
+    flex: 0 0 auto;
+    padding: 7px 11px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-faint);
+    font: 600 9px var(--font-mono);
+    letter-spacing: 1.4px;
+    text-transform: uppercase;
+    cursor: pointer;
+    white-space: nowrap;
+    min-height: 0;
+    transition: color 0.2s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.tab-btn:hover {
+    color: var(--text);
+    border-color: var(--border-strong);
+}
+
+.tab-btn.active {
+    color: var(--accent-text);
+    background: var(--accent);
+    border-color: var(--accent);
+}
+
+/* Only the active pane's sections are laid out. Before the tab controller has
+   run (or if it ever fails), the panel degrades to the old single-column list
+   rather than an empty pane. */
+#controls .section[data-tab] { display: none; }
+#controls:not(.tabs-ready) .section[data-tab] { display: block; }
+#controls .section[data-tab].tab-active { display: block; }
+
+/* Collapsible sections: the h4 is the switch, so a pane stays one screen tall */
+#controls h4 {
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#controls h4::after {
+    content: '▾';
+    margin-left: auto;
+    font-size: 9px;
+    opacity: 0.55;
+}
+
+.section.collapsed > *:not(h4) { display: none; }
+.section.collapsed h4::after { content: '▸'; }
+.section.collapsed { margin-bottom: var(--sp-3); }
+
 /* Rows */
 .control-row {
     display: flex;
@@ -1055,8 +1129,7 @@ button:disabled {
     box-shadow: 0 0 24px rgba(0, 229, 255, 0.25);
 }
 
-.signal-preset-row { display: flex; gap: 4px; }
-.signal-preset-row button {
+.signal-preset-row { display: flex; gap: 4px; }.signal-preset-row button {
     padding: 5px 8px;
     font: 8.5px var(--font-mono);
     letter-spacing: 1px;
@@ -1068,6 +1141,73 @@ button:disabled {
     transition: all 0.2s ease;
 }
 .signal-preset-row button:hover { color: var(--accent); border-color: rgba(0, 229, 255, 0.5); }
+
+/* ============================================
+   SAFE AREA — upload framing guides
+   ============================================
+   A sibling of the canvas, never a composer pass: anything drawn in the
+   renderer would land in the export. pointer-events none so the guides cannot
+   swallow a drag on the scene underneath. Insets come from the module as
+   custom properties, so the numbers live in one place. */
+#safe-area {
+    position: fixed;
+    z-index: 97;
+    pointer-events: none;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 0 0 100vmax rgba(4, 6, 10, 0.35);
+}
+
+#safe-area[hidden] { display: none; }
+
+#safe-area .safe-box {
+    position: absolute;
+    top: var(--safe-top, 6%);
+    bottom: var(--safe-bottom, 10%);
+    left: var(--safe-left, 4%);
+    right: var(--safe-right, 4%);
+    border: 1px dashed rgba(0, 229, 255, 0.55);
+    border-radius: 4px;
+}
+
+#safe-area .safe-tag {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 2px 6px;
+    border-radius: 3px;
+    background: rgba(4, 6, 10, 0.7);
+    color: var(--text-faint);
+    font: 8px var(--font-mono);
+    letter-spacing: 1.5px;
+}
+
+#safe-area .safe-tag-top { top: calc(var(--safe-top, 6%) / 2 - 8px); }
+#safe-area .safe-tag-bottom { bottom: calc(var(--safe-bottom, 10%) / 2 - 8px); }
+
+.social-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.social-row button { padding: 8px 4px; font: 600 9px var(--font-mono); letter-spacing: 0.6px; }
+.social-hint {
+    margin-top: var(--sp-2);
+    color: var(--text-faint);
+    font: 9px var(--font-mono);
+    letter-spacing: 0.8px;
+    line-height: 1.5;
+}
+
+/* PAINT — the canvas is the painting itself, so it gets the same checker-free
+   dark stage as Image Lab and never stretches its own aspect. */
+.paint-styles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.paint-styles button { padding: 7px 3px; font: 600 8.5px var(--font-mono); letter-spacing: 0.4px; }
+#paint-preview {
+    display: block;
+    width: 100%;
+    max-height: 220px;
+    margin: var(--sp-2) 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: #080a0e;
+    object-fit: contain;
+}
 
 /* ============================================
    IMAGE LAB — local image treatment workspace

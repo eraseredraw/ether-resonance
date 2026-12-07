@@ -111,6 +111,15 @@ export const S = {
     signalGlitch: 0,
     signalEdgeGlow: 0,
     signalChroma: 0,
+    signalFold: 0,
+    signalBands: 0,
+    signalFeedback: 0,
+    signalFeedbackZoom: 1,
+    signalFeedbackDrift: 0,
+
+    // MIDI note engine: independent gain so a keyboard can be quieter than the
+    // track it is layered on without touching audioIntensity.
+    midiIntensity: 1.0,
 
     // Pointer interaction
     pointerActive: false
@@ -154,7 +163,16 @@ export const DEFAULT_CONFIG = {
     signalGrain: 0,
     signalGlitch: 0,
     signalEdgeGlow: 0,
-    signalChroma: 0
+    signalChroma: 0,
+    signalFold: 0,
+    signalBands: 0,
+    signalFeedback: 0,
+    signalFeedbackZoom: 1,
+    signalFeedbackDrift: 0,
+    // MIDI gain resets with the rest, but is deliberately absent from
+    // collectConfig: it belongs to the device in front of you, not the visual,
+    // so a shared preset must not overwrite a performer's level.
+    midiIntensity: 1.0
 };
 
 export function collectConfig() {
@@ -193,7 +211,12 @@ export function collectConfig() {
         signalGrain: S.signalGrain,
         signalGlitch: S.signalGlitch,
         signalEdgeGlow: S.signalEdgeGlow,
-        signalChroma: S.signalChroma
+        signalChroma: S.signalChroma,
+        signalFold: S.signalFold,
+        signalBands: S.signalBands,
+        signalFeedback: S.signalFeedback,
+        signalFeedbackZoom: S.signalFeedbackZoom,
+        signalFeedbackDrift: S.signalFeedbackDrift
     };
 }
 
